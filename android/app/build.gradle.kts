@@ -53,6 +53,8 @@ dependencies {
     // Reads and draws QR codes on the phone itself.
     implementation("com.google.zxing:core:3.6.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Calls from one phone to the other.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.google.firebase:firebase-messaging:26.0.3")

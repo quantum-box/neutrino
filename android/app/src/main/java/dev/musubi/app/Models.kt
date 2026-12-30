@@ -34,13 +34,14 @@ import kotlinx.serialization.Serializable
     /** What the secretary said. My own device wrote it down. */
     val answer: Answer? = null,
     val photo: Photo? = null,
+    val call: CallLine? = null,
 ) {
     val id: String get() = "$senderId:$clientId"
     val isText: Boolean get() = kind.isEmpty()
     /** Someone's contribution, not just something that happened. */
-    val isSaid: Boolean get() = isText || card != null || answer != null || photo != null
+    val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || call != null
     /** What it says, in words alone. */
-    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else body
+    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (call != null) "（${call.name}）" else body
 
     @Serializable data class Answer(
         /** The request it belongs to. */
@@ -179,7 +180,7 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
     val isOld: Boolean get() = now() - createdAt > 3_600_000
 }
 
-@Serializable class LiveEvent(val type: String, val roomId: String? = null, val userId: String? = null, val seq: Long? = null)
+@Serializable class LiveEvent(val type: String, val roomId: String? = null, val userId: String? = null, val seq: Long? = null, val call: String? = null, val bytes: String? = null)
 
 fun now(): Long = System.currentTimeMillis()
 
