@@ -29,7 +29,7 @@ Google に見えるのは、いつ、どの端末に知らせたかだけ。本�
 送ることだけができる、専用のサービスアカウントを使う。Firebase が最初から作るものは、ほかの権限も持つので使わない。
 
 1. [Google Cloud の「IAM と管理」→「サービス アカウント」](https://console.cloud.google.com/iam-admin/serviceaccounts)で、1のプロジェクトを選ぶ。
-2. 「サービス アカウントを作成」。名前は `push`、ロールは「Firebase Cloud Messaging API 管理者」（`roles/firebasecloudmessaging.admin`）だけにする。
+2. 「サービス アカウントを作成」。名前は `neutrino-push`（ID は6文字以上）、ロールは「Firebase Cloud Messaging API 管理者」（`roles/firebasecloudmessaging.admin`）だけにする。
 3. できたアカウントの「鍵」→「鍵を追加」→「新しい鍵を作成」→「JSON」。ファイルが1つ落ちてくる。
 
 **このファイルは秘密。** チャットに貼らず、リポジトリにも入れない。サーバーには秘密の値 `FCM_KEY` として、中身をそのまま渡す。手元なら `FCM_KEY_FILE=/場所/鍵.json`。
