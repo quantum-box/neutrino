@@ -1,11 +1,11 @@
 use axum::{extract::{ConnectInfo, Request}, http::StatusCode, middleware::{from_fn, Next}, response::{IntoResponse, Response}};
-use chat_server::{app, google, operators, spawn_timer, Apns, Apple, Fcm, Files, Push, Sms, State, TrialPhone, Way};
+use chat_server::{app, google, operators, spawn_timer, Apns, Fcm, Files, Push, Signer, Sms, State, TrialPhone, Way};
 use std::net::{IpAddr, SocketAddr};
 
 /// `chat-server operator add NAME`, `remove NAME` or `list`. Also while the server runs.
 async fn operator(db: &str) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(2).collect();
-    let state = State::open(db, None, Sms::Off, None, Push::new(Way::Off)).await?;
+    let state = State::open(db, None, Sms::Off, vec![], Push::new(Way::Off)).await?;
     match &args.iter().map(|a| a.trim()).collect::<Vec<_>>()[..] {
         ["add", name] if !name.is_empty() => match operators::add(&state, name).await? {
             Some(key) => println!("{name} さんの鍵（この1回だけ表示します）:\n{key}"),
@@ -48,11 +48,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok("log") => return Err("SMS=log prints sign-in codes, so it only works on 127.0.0.1".into()),
         _ => Sms::Off,
     };
-    let apple = std::env::var("APPLE_BUNDLE_ID").ok().map(Apple::new);
-    if matches!(sms, Sms::Off) && apple.is_none() {
-        tracing::warn!("nobody can sign in: set SMS=log for development, or APPLE_BUNDLE_ID");
-    }
     let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let signers = Signer::all(set);
+    if matches!(sms, Sms::Off) && signers.is_empty() {
+        tracing::warn!("nobody can sign in: set SMS=log for development, or APPLE_BUNDLE_ID or GOOGLE_CLIENT_ID");
+    }
     // The text of the key itself, or where it is.
     let key = |name: &str| match (set(name), set(&format!("{name}_FILE"))) {
         (Some(key), _) => Ok(Some(key)),
@@ -81,7 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Files::Off
         }
     };
-    let state = State::open(&db, ai, sms, apple, Push::new(push)).await?.with_files(files);
+    let state = State::open(&db, ai, sms, signers, Push::new(push)).await?.with_files(files);
     spawn_timer(state.clone());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "listening");

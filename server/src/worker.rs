@@ -9,7 +9,7 @@ use tower_service::Service;
 use tracing_subscriber::fmt::MakeWriter;
 use worker::{wasm_bindgen, console_log, durable_object, event, Context, DurableObject, Env, HttpRequest, Request, Response, Result};
 
-use crate::{accounts, app, db::Conn, google, Apns, Apple, Fcm, Files, Push, Sms, State, Way};
+use crate::{accounts, app, db::Conn, google, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
@@ -57,8 +57,8 @@ fn write_log(env: &Env) {
 // ---- who asks too often ----
 
 /// Where strangers can ask for something. The rest is for those who are signed in.
-const OPEN: [&str; 11] = [
-    "/v1/phone", "/v1/phone/check", "/v1/apple/nonce", "/v1/apple", "/v1/separate", "/v1/signup", "/v1/signin", "/v1/find", "/v1/return", "/v1/bots/nonce",
+const OPEN: [&str; 13] = [
+    "/v1/phone", "/v1/phone/check", "/v1/apple/nonce", "/v1/apple", "/v1/google/nonce", "/v1/google", "/v1/separate", "/v1/signup", "/v1/signin", "/v1/find", "/v1/return", "/v1/bots/nonce",
     "/v1/bots/signin",
 ];
 
@@ -159,9 +159,9 @@ impl Server {
         let ai = crate::clock::setting("ANTHROPIC_API_KEY").map(anthropic::Client::new).transpose().map_err(|e| wrong(e.into()))?;
         // `fetch` makes sure that this never answers anybody but this very computer.
         let sms = if crate::clock::setting("SMS").as_deref() == Some("log") { Sms::Log } else { Sms::Off };
-        let apple = crate::clock::setting("APPLE_BUNDLE_ID").map(Apple::new);
+        let signers = Signer::all(crate::clock::setting);
         let push = way().map_err(wrong)?;
-        let state = State::on(Conn::new(self.object.storage()), ai, sms, apple, Push::new(push)).await.map_err(|e| wrong(e.into()))?.with_files(files());
+        let state = State::on(Conn::new(self.object.storage()), ai, sms, signers, Push::new(push)).await.map_err(|e| wrong(e.into()))?.with_files(files());
         // The first look is soon. Each one arranges the next.
         if self.object.storage().get_alarm().await?.is_none() {
             self.object.storage().set_alarm(Duration::from_secs(1)).await?;

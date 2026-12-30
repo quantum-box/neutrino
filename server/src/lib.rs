@@ -1,6 +1,6 @@
 mod accounts;
 mod api;
-mod apple;
+mod signer;
 mod assist;
 mod bots;
 mod clock;
@@ -26,7 +26,7 @@ use db::{Conn, Db};
 
 pub use accounts::{phone, Sms, TrialPhone, DELETE_WAIT, RESTART_WAIT};
 pub use api::app;
-pub use apple::Apple;
+pub use signer::{Signer, Who};
 pub use files::Files;
 pub use push::{Apns, Fcm, Push, Sent, Service, Way};
 
@@ -38,7 +38,8 @@ pub struct Inner {
     pub sms: Sms,
     /// A ceiling on what strangers can make us spend on text messages.
     pub sms_per_hour: i64,
-    pub apple: Option<Apple>,
+    /// Whose accounts people can sign in with.
+    pub signers: Vec<Signer>,
     pub push: Push,
     pub files: Files,
     /// ID searches per person in the current minute, against trying many IDs.
@@ -67,13 +68,14 @@ impl std::ops::Deref for State {
 impl State {
     /// `path`: of the file with the data, made if it is not there.
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn open(path: &str, ai: Option<anthropic::Client>, sms: Sms, apple: Option<Apple>, push: Push) -> db::Result<Self> {
-        Self::on(Conn::open(path)?, ai, sms, apple, push).await
+    pub async fn open(path: &str, ai: Option<anthropic::Client>, sms: Sms, signers: Vec<Signer>, push: Push) -> db::Result<Self> {
+        Self::on(Conn::open(path)?, ai, sms, signers, push).await
     }
 
-    async fn on(mut conn: Conn, ai: Option<anthropic::Client>, sms: Sms, apple: Option<Apple>, push: Push) -> db::Result<Self> {
+    async fn on(mut conn: Conn, ai: Option<anthropic::Client>, sms: Sms, signers: Vec<Signer>, push: Push) -> db::Result<Self> {
         conn.run(include_str!("schema.sql"))?;
         let db = Db::new(conn);
+        widen_logins(&db).await?;
         ledger::fill(&db).await?;
         let public_url = clock::setting("PUBLIC_URL").unwrap_or_else(|| "http://localhost:8787".into());
         Ok(Self(Arc::new(Inner {
@@ -83,7 +85,7 @@ impl State {
             ai,
             sms,
             sms_per_hour: clock::setting("SMS_PER_HOUR").and_then(|n| n.parse().ok()).unwrap_or(200),
-            apple,
+            signers,
             push,
             files: Files::Off,
             searches: Mutex::default(),
@@ -105,6 +107,29 @@ impl State {
     pub async fn write(&self) -> db::Result<db::Tx> {
         self.db.write().await
     }
+}
+
+/// Databases made before people could sign in with Google refuse that kind. SQLite cannot change
+/// the rule of a table, so the table is made anew.
+async fn widen_logins(db: &Db) -> db::Result<()> {
+    let mut tx = db.write().await?;
+    let made: String = db::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'logins'").fetch_one(&mut *tx).await?;
+    if made.contains("'google'") {
+        return Ok(());
+    }
+    tx.run(
+        "CREATE TABLE logins_wide (
+           kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple', 'google')),
+           subject TEXT NOT NULL,
+           user_id TEXT NOT NULL REFERENCES users(id),
+           PRIMARY KEY (kind, subject),
+           UNIQUE (user_id, kind)
+         );
+         INSERT INTO logins_wide (kind, subject, user_id) SELECT kind, subject, user_id FROM logins;
+         DROP TABLE logins;
+         ALTER TABLE logins_wide RENAME TO logins;",
+    )?;
+    tx.commit().await
 }
 
 pub fn now_ms() -> i64 {

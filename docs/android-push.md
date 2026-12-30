@@ -1,4 +1,4 @@
-# Android の通知を Firebase につなぐ手順
+# Android の通知とログインを Google につなぐ手順
 
 アプリを閉じている間に届いたメッセージを、Android で知らせるための準備。Google のアカウントでの操作は、持ち主が行う。費用はかからない（Firebase Cloud Messaging は無料の Spark プランで使える）。
 
@@ -18,7 +18,7 @@ Google に見えるのは、いつ、どの端末に知らせたかだけ。本�
 ## 2. Android アプリを登録する
 
 1. プロジェクトの画面で Android のアイコンを選ぶ。
-2. パッケージ名に `dev.musubi.app` と入れる。**後から変えられない。** SHA-1 は空のままでよい。
+2. パッケージ名に `com.quantumbox.neutrino` と入れる。**後から変えられない。** SHA-1 は、アプリに署名する鍵のものを入れる（4のログインで使う）。手元のビルドなら `keytool -list -v -keystore ~/.android/debug.keystore -storepass android` で分かる。
 3. `google-services.json` をダウンロードし、`android/app/google-services.json` に置く。
 4. 残りの「SDK の追加」は、もう済んでいるので飛ばす。
 
@@ -36,7 +36,17 @@ Google に見えるのは、いつ、どの端末に知らせたかだけ。本�
 
 「組織のポリシーで禁止されています」と出たら、`iam.disableServiceAccountKeyCreation` が効いている。組織の管理者に、このプロジェクトだけ外してもらう。
 
-## 4. 確かめる
+## 4. Google のログインを用意する
+
+1. [Google Auth Platform](https://console.cloud.google.com/auth/overview)で、1のプロジェクトを選び、アプリ名と連絡先を入れる。求める範囲は `openid` だけで、審査は要らない。
+2. 「クライアント」で、種類「ウェブ アプリケーション」のクライアントを作る。その ID を、サーバーに `GOOGLE_CLIENT_ID` として渡す。秘密ではない。クライアント シークレットは使わない。
+3. 種類「Android」のクライアントも作る。パッケージ名は2と同じ、SHA-1 は署名の鍵のもの。ID をどこかに書く必要はない。
+
+アプリはサーバーから 2 の ID を受け取るので、作り直さなくてよい。サーバーに残るのは Google が付けた番号だけで、メールアドレスや名前は残さない。
+
+ボタンを押しても何も起きずに戻るときは、3 のパッケージ名か SHA-1 が違う。
+
+## 5. 確かめる
 
 1. アプリを作り直して、本物の端末に入れる: `./gradlew :app:installDebug -Pserver=https://...`
 2. アプリを開いて通知を許可し、ホームに戻る。

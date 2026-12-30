@@ -10,8 +10,8 @@ val firebase: Map<String, String> = file("google-services.json").takeIf { it.exi
     val all = groovy.json.JsonSlurper().parse(file) as Map<*, *>
     val project = all["project_info"] as Map<*, *>
     val app = (all["client"] as List<*>).map { it as Map<*, *> }.firstOrNull { client ->
-        ((client["client_info"] as Map<*, *>)["android_client_info"] as Map<*, *>)["package_name"] == "dev.musubi.app"
-    } ?: error("google-services.json is not for dev.musubi.app")
+        ((client["client_info"] as Map<*, *>)["android_client_info"] as Map<*, *>)["package_name"] == "com.quantumbox.neutrino"
+    } ?: error("google-services.json is not for com.quantumbox.neutrino")
     mapOf(
         "google_app_id" to (app["client_info"] as Map<*, *>)["mobilesdk_app_id"] as String,
         "google_api_key" to ((app["api_key"] as List<*>).first() as Map<*, *>)["current_key"] as String,
@@ -25,7 +25,7 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     ndkVersion = "29.0.14206865"
     defaultConfig {
-        applicationId = "dev.musubi.app"
+        applicationId = "com.quantumbox.neutrino"
         minSdk = 28
         targetSdk = 37
         versionCode = 1
@@ -56,6 +56,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.google.firebase:firebase-messaging:26.0.3")
+    // Sign in with Google.
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
     // It brings one along that is too old to ask for permissions.
     constraints { implementation("androidx.fragment:fragment:1.9.2") }
     testImplementation("junit:junit:4.13.2")
