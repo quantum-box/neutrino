@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "wrangler deploy --dry-run --config ../wrangler.toml"
+  },
+  "dependencies": {
+    "wrangler": "4.177.0"
+  }
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only in builds for development: the server on this Mac has no certificate. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- A server on this Mac is in the local network, which Android 17 guards: adb shell pm grant dev.musubi.app android.permission.ACCESS_LOCAL_NETWORK -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <application android:usesCleartextTraffic="true">
+        <!-- Only adb may send this: see ring.sh. -->
+        <receiver android:name=".PushTrial" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

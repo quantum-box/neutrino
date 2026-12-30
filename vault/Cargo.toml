@@ -1,0 +1,24 @@
+[package]
+name = "vault"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+keys = { path = "../keys" }
+e2ee = { path = "../e2ee" }
+# SQLCipher: the whole file is encrypted. On Apple devices it uses the system's cryptography.
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+zeroize = "1"
+base64 = "0.22"
+getrandom = "0.3"
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
+tempfile = "3"

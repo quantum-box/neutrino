@@ -1,0 +1,167 @@
+# neutrino
+
+プロジェクト名は neutrino。アプリの名前は未定で、画面では仮に「むすび」と出している。
+
+家族や友だちと話すチャットアプリ。1人に1体、専用の AI 秘書が付きます。
+
+| 場所 | 中身 |
+| --- | --- |
+| `server/` | Rust (Axum) + SQLite。Cloudflare の Workers でも動く。チャット、友だち、投票と予定、ボット、秘書 |
+| `vault/` | 端末内の保存庫。メッセージ、送信待ち、書きかけを暗号化して保存する |
+| `keys/` | 端末と本人の鍵、端末一覧、復元コード。サーバーとアプリが同じものを使う |
+| `apple/` | SwiftUI。iPhone・iPad・Mac で同じコード |
+| `android/` | Kotlin + Compose。鍵・会話・保存は iPhone と同じ部品を使う |
+| `e2ee/` | 会話の暗号化。`vault/` を通してアプリに入っている |
+| `docs/encryption.md` | 暗号化の設計と、手順ごとの結果 |
+
+## 動かす
+
+```bash
+cd server && SMS=log FILES_DIR=files cargo run    # http://127.0.0.1:8787
+cd apple && ./build-keys.sh && xcodegen generate && open Musubi.xcodeproj
+cd android && ./build-native.sh && ./gradlew :app:installDebug   # Android SDK, NDK 29 and JDK 21
+```
+
+`SMS=log` は開発用で、確認コードをサーバーのログに出します。本番では使いません。
+`FILES_DIR` は、端末が暗号化した写真を置くフォルダーです。付けないと写真は送れません。
+データは `server/neutrino.db` に入ります。場所は `DATABASE_PATH` で変えられます。消すには、サーバーを止めてから `neutrino.db*` を消します。
+以前の `chat.db` や TiDB の中身は引き継ぎません。
+試験用の人を作る方法は `server/examples/demo.rs` の先頭にあります。
+
+Android のエミュレーターからは、この Mac のサーバーに `10.0.2.2` でつながります。別のサーバーは `-Pserver=https://...` で選べます。
+
+届いたメッセージの Android の通知は Google の Firebase を通ります。登録と鍵の入れ方は [docs/android-push.md](docs/android-push.md) にあります。
+登録がなくても、開発用のビルドなら `android/ring.sh` が Google の代わりをします。
+
+テストは `server`、`keys`、`vault`、`bot` で `cargo test`、`e2ee` で `./run-tests.sh` と `cargo test --test real`、`android` で `./gradlew :app:testDebugUnitTest`。
+`vault`、`bot`、`e2ee` の `real` は本物のサーバーを相手にするので、先に `server` で `cargo build` をします。
+同じテストを Workers 版に向けるには、[Cloudflare で動かす](#cloudflare-で動かす)の用意と `worker-build --release` をしてから、`CHAT_SERVER` に `server/worker-tests/chat-server.mjs` の絶対パスを付けます。
+
+AI を使うには、サーバーを起動する前に認証します。
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+## Cloudflare で動かす
+
+サーバーは Cloudflare の Workers でも動きます。プロトタイプはこちらに置く予定で、まだどこにも公開していません。
+
+- 受付の Worker が、接続元ごとの回数を数えます。登録やログインなどは1分に60回、全体は1分に1500回までで、数は `server/wrangler.toml` にあります。
+- その後ろに Durable Object が1つだけあり、データ（中の SQLite）と新着の接続をすべて持ちます。書き込みの順番はここで決まります。
+- 端末が暗号化した写真は R2 の `neutrino-files` に置きます。最初に置く前に1回だけ `wrangler r2 bucket create neutrino-files` で作ります。公開の設定は付けません。手元では何も要りません。
+- 予約したアカウントの削除は、だれも使っていなくても10分ごとに確かめます。
+
+この Mac で試すには、Node.js 22 以降が要ります。Cloudflare のアカウントは要りません。
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install worker-build --version 0.10.0 --locked
+(cd server/worker-tests && npm ci)
+cd server && worker-tests/node_modules/.bin/wrangler dev --port 8787 --var SMS:log    # http://127.0.0.1:8787
+```
+
+`SMS=log` は localhost と 127.0.0.1 でだけ働き、ほかのアドレスでは、サーバー全体が 503 を返します。
+設定は下の表と同じ名前です。鍵は `wrangler.toml` に書かず、手元では `server/.dev.vars`、置いた先では `wrangler secret put 名前` で渡します。`DATABASE_PATH`、`FILES_DIR`、`PORT`、`_FILE` の付く名前は使いません。
+
+まだできないこと:
+
+- 運営画面と `operator` の命令は、Workers では使えません。アプリと同じアドレスに出さないためです。
+- 本物の Cloudflare の上では動かしていません。Apple と Google への通知、AI の返事も、Workers からは試していません。
+
+## コンテナで動かす
+
+リポジトリの直下で作ります。中身はサーバーだけで、鍵や設定は入りません。
+
+```bash
+docker build -t neutrino .
+docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:8080/health
+```
+
+データは `/data` に入ります。消えない場所を必ずつなぎ、同じデータで2台を同時に動かさないでください。
+
+| 環境変数 | 中身 |
+| --- | --- |
+| `DATABASE_PATH` | データのファイル。コンテナでは `/data/neutrino.db` |
+| `PORT` | 待ち受ける番号。コンテナでは 8080。`BIND` があればそちらを使う |
+| `FILES_DIR` | 暗号化した写真を置くフォルダー。コンテナでは `/data/files`。何も付けないと写真は使えない |
+| `PUBLIC_URL` | 招待リンクに使うアドレス |
+| `ANTHROPIC_API_KEY` | 秘書の AI の鍵 |
+| `APPLE_BUNDLE_ID` | Apple でのサインインに使うアプリの ID |
+| `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
+| `APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_HOST` | 通知の鍵と一緒に使う値 |
+| `FCM_KEY` | Android の通知の鍵（サービスアカウントの JSON）の中身。ファイルで渡すなら `FCM_KEY_FILE` |
+
+止める合図（SIGTERM）を受けると、接続を閉じ、残りを片づけて10秒以内に終わります。端末は自分でつなぎ直します。
+
+## 決めたこと
+
+- 人同士の会話が中心。ボットは、追加した本人と1対1だけ。
+- AI が会話を読むのは、本人がトークを選んだときと、トークの中の AI ボタンを押したときだけ。直近50件までを渡し、渡したことはそのトークの全員に出る。
+- 秘書とのやりとりも、本人の端末だけが読める部屋に暗号化して残す。AI に渡した分は、その間サーバーと Anthropic が読める。サーバーは保存しない。
+- 秘書はほかの人へ送信できない。下書きは相手とのトークの入力欄に入り、本人が送信を押すまで届かない。
+- 1対1のメッセージは、お互いに友だちのときだけ送れる。
+- 写真は端末で縮めて（長い辺が2048ピクセルまで）、撮影場所などの情報を落とし、1枚ごとの鍵で暗号化して送る。サーバーも AI も中身を見られない。秘書とボットには送れない。
+- 友だちの追加は、QR コード（見せる・カメラ・写真）、招待リンク、ID、同じグループのメンバーから。
+- QR コードと招待リンクは同じもので、7日間有効。受け取った人は承認なしで友だちになれる。作り直すと、前のものは使えなくなる。
+- 招待から友だちになった人は、招待した側のトーク画面の上に出る。そこから外せる。
+- ID とグループからの追加は、相手の承認が必要。一度外した人は、招待リンクを使っても承認が必要。
+
+## 画面の方針
+
+標準アプリのような使い心地にする。独自の操作や飾りは作らず、OS の部品で組む。
+
+- タブは「トーク」「予定」「秘書」の3つ。秘書に頼んだ用事は「予定」に並ぶ。
+- 発言の長押しか、入力欄の「＋」から投票と予定を作る。投票は、同じ場所で予定に変わる。
+- 投票と予定を変更したり取り消したりできるのは、作った人だけ。
+- 色は青・水色・青緑・紺から選べる（最初は青）。色の定義は `Theme.swift` だけに置く。文字の大きさとダークモードは OS の設定に従う。
+
+## ボットを作る
+
+1行ずつの JSON を読み書きするプログラムなら、何でもボットになります。暗号化は `musubi-bot` が引き受けます。
+
+```bash
+(cd bot && cargo build --release)
+```
+
+```bash
+./bot/target/release/musubi-bot ./my-bot -- python3 bot/examples/echo.py
+```
+
+1. 画面に出る QR コードを、アプリの「アカウント」→「ボット」→「ボットを追加」で読み取ります。追加されるまで、コードは人に見せないでください。
+2. プログラムには、持ち主が書いた文が `{"id","text","at"}` で1行ずつ届きます。`{"text":"..."}` を1行で出すと返事になります。出力はすぐに流してください(Python なら `flush=True`)。
+3. `./my-bot` にはボットの鍵と会話が入ります。同じフォルダーで始めれば続きから動きます。バックアップから戻したり、2か所で同時に使ったりはできません。
+
+- 話せるのは、追加した本人だけです。グループには入れません。
+- 渡した後にプログラムが止まると、その文は渡し直しません。1時間送れなかった返事は捨てます。
+- サーバーは `--server https://...` で選べます。何も付けないと、この Mac の開発用サーバーにつなぎます。
+
+## 通報に対応する
+
+運営画面は、アプリとは別のアドレスで動きます。`OPERATORS_BIND` を付けたときだけ開きます。インターネットには公開しないでください。
+
+```bash
+cd server
+cargo run -- operator add 佐藤        # 鍵を1回だけ表示する。remove 佐藤 で外す。list で一覧
+SMS=log OPERATORS_BIND=127.0.0.1:8788 cargo run    # http://127.0.0.1:8788
+```
+
+この Mac 以外から開くには HTTPS が必要です。
+
+- 見えるのは、通報した人が選んだメッセージだけです。相手が本当に書いたものかは、サーバーでは確かめられません。
+- 対応は「停止せず」「1日・7日・30日・解除するまでの利用停止」「解除」。だれが、いつ、なぜ行ったかが残り、画面からは消せません。
+- 停止中の人は、送信、友だちの追加、グループの作成、メンバーの追加と除外ができません。サーバーは送る中身を見分けられないので、投票への回答やグループからの退出もできません。読むこと、端末の管理、アカウントの削除はできます。
+- アカウントを「はじめ直した」人の停止は、新しいアカウントに引き継ぎます。アカウントを削除して登録し直した人には引き継ぎません。
+
+## まだできないこと
+
+試作です。暗号の専門家の確認は受けていないので、本物の会話や秘密は入れないでください。
+
+- 本物の Android と iPhone での通知の確認。Android の手順は `docs/android-push.md`
+- SMS で確認コードを送ること。今は開発用にログへ出すだけ
+- 預けた写真を消す仕組み（今は残り続ける）
+- 台帳に署名するサーバーの鍵を、アプリに埋め込むこと
+- スタンプ、通話、タイムライン
+- 招待リンクから直接アプリを開くこと（Universal Links と App Links）
+
+暗号化の設計と分かっている限界は `docs/encryption.md`、専門家に見てほしい点は `docs/external-review.md` にあります。

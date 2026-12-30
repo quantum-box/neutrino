@@ -1,0 +1,149 @@
+mod accounts;
+mod api;
+mod apple;
+mod assist;
+mod bots;
+mod clock;
+pub mod db;
+mod hub;
+mod history;
+mod envelopes;
+mod files;
+pub mod google;
+mod invites;
+mod ledger;
+mod live;
+pub mod operators;
+mod push;
+mod store;
+mod tasks;
+#[cfg(target_arch = "wasm32")]
+mod worker;
+
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
+
+use db::{Conn, Db};
+
+pub use accounts::{phone, Sms, TrialPhone, DELETE_WAIT, RESTART_WAIT};
+pub use api::app;
+pub use apple::Apple;
+pub use files::Files;
+pub use push::{Apns, Fcm, Push, Sent, Service, Way};
+
+pub struct Inner {
+    pub db: Db,
+    pub hub: hub::Hub,
+    pub tasks: tasks::Tasks,
+    pub ai: Option<anthropic::Client>,
+    pub sms: Sms,
+    /// A ceiling on what strangers can make us spend on text messages.
+    pub sms_per_hour: i64,
+    pub apple: Option<Apple>,
+    pub push: Push,
+    pub files: Files,
+    /// ID searches per person in the current minute, against trying many IDs.
+    pub searches: Mutex<HashMap<String, (i64, u32)>>,
+    /// The same for proofs from the public record of keys, and how many are made at once.
+    pub ledger_asks: Mutex<HashMap<String, (i64, u32)>>,
+    pub ledger_turn: tokio::sync::Semaphore,
+    /// How many questions of each person are waiting for their turn or being answered.
+    pub ledger_waiting: Mutex<HashMap<String, u32>>,
+    /// Where invite links point, without a trailing slash.
+    pub public_url: String,
+    /// Shown on the invite page. Still provisional.
+    pub app_name: String,
+}
+
+#[derive(Clone)]
+pub struct State(pub Arc<Inner>);
+
+impl std::ops::Deref for State {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl State {
+    /// `path`: of the file with the data, made if it is not there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open(path: &str, ai: Option<anthropic::Client>, sms: Sms, apple: Option<Apple>, push: Push) -> db::Result<Self> {
+        Self::on(Conn::open(path)?, ai, sms, apple, push).await
+    }
+
+    async fn on(mut conn: Conn, ai: Option<anthropic::Client>, sms: Sms, apple: Option<Apple>, push: Push) -> db::Result<Self> {
+        conn.run(include_str!("schema.sql"))?;
+        let db = Db::new(conn);
+        ledger::fill(&db).await?;
+        let public_url = clock::setting("PUBLIC_URL").unwrap_or_else(|| "http://localhost:8787".into());
+        Ok(Self(Arc::new(Inner {
+            db,
+            hub: hub::Hub::default(),
+            tasks: tasks::Tasks::default(),
+            ai,
+            sms,
+            sms_per_hour: clock::setting("SMS_PER_HOUR").and_then(|n| n.parse().ok()).unwrap_or(200),
+            apple,
+            push,
+            files: Files::Off,
+            searches: Mutex::default(),
+            ledger_asks: Mutex::default(),
+            ledger_waiting: Mutex::default(),
+            ledger_turn: tokio::sync::Semaphore::new(ledger::ASKS_AT_ONCE),
+            public_url: public_url.trim_end_matches('/').to_owned(),
+            app_name: clock::setting("APP_NAME").unwrap_or_else(|| "むすび".into()),
+        })))
+    }
+
+    /// Where photos are kept. Right after `open`, before anything else holds on to this.
+    pub fn with_files(mut self, files: Files) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").files = files;
+        self
+    }
+
+    /// See `Db::write`.
+    pub async fn write(&self) -> db::Result<db::Tx> {
+        self.db.write().await
+    }
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// What a server does besides answering. On Cloudflare an alarm does it: see worker.rs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_timer(state: State) {
+    tokio::spawn(async move {
+        loop {
+            {
+                let _busy = state.tasks.begin();
+                if let Err(error) = accounts::close_due(&state).await {
+                    tracing::error!(%error, "closing accounts failed");
+                }
+            }
+            clock::sleep(Duration::from_secs(10)).await;
+        }
+    });
+}
+
+/// Before the server stops: hangs up, and ends what is still going on.
+pub async fn wind_up(state: &State) {
+    state.hub.close();
+    state.tasks.done(Duration::from_secs(4)).await;
+}
+
+/// Deletes the accounts whose time has come, without waiting for the timer.
+pub async fn close_now(state: &State) -> db::Result<()> {
+    accounts::close_due(state).await
+}
+
+/// For tests: what happens at the start with accounts from before the public record of keys.
+pub async fn enter_all(state: &State) -> db::Result<()> {
+    ledger::fill(&state.db).await
+}
+
+/// For tests: the record's sign of life, if the last one is at least this old.
+pub async fn beat_after(state: &State, wait: i64) -> db::Result<()> {
+    ledger::beat(&state.db, wait).await
+}

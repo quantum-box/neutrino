@@ -1,0 +1,538 @@
+import PhotosUI
+import SwiftUI
+
+struct ChatView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
+    let room: Room
+    let open: (String) -> Void
+
+    @State private var sheet: Sheet?
+    @State private var deleting = false
+    @State private var choosing = false
+    @State private var chosen: [PhotosPickerItem] = []
+    @State private var opened: Message?
+    @State private var position = ScrollPosition(edge: .bottom)
+    @FocusState private var focused: Bool
+
+    enum Sheet: Hashable, Identifiable {
+        case members, report, poll(String), plan(String), change(Card), assist(AssistSheet.What)
+        var id: Self { self }
+    }
+
+    private var me: String { store.me?.id ?? "" }
+    private var bot: User? { room.isSecretary ? nil : room.members.first(where: \.isBot) }
+    private var messages: [Message] {
+        // Between two people, who is there goes without saying.
+        (store.messages[room.id] ?? []).filter { room.kind == "group" || !["people", "added"].contains($0.kind) }
+    }
+    private var text: Binding<String> {
+        .init(get: { store.drafts[room.id] ?? "" }, set: { store.drafts[room.id] = $0 })
+    }
+    private var trimmed: String { text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The last message of mine that someone has read. Only that one says so.
+    private var lastRead: Int64? {
+        messages.last { $0.isSaid && $0.senderId == me && readers(of: $0) > 0 }?.seq
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if room.isSecretary, messages.isEmpty, !store.outgoing.contains(where: { $0.roomId == room.id }) {
+                    ContentUnavailableView("何を手伝いましょうか", systemImage: "text.bubble", description: Text("例えば「土曜の10時に歯医者」「母への返信を考えて」のように書いてください。"))
+                        .padding(.top, 40)
+                }
+                if store.hasEarlier.contains(room.id) {
+                    Button("以前のメッセージを表示") { store.showEarlier(room.id) }.padding()
+                }
+                let lastRead = lastRead
+                // A row may be drawn once more after its chat was emptied, so it keeps what it needs.
+                let messages = messages
+                ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                    row(message, after: index > 0 ? messages[index - 1] : nil, showsRead: message.seq == lastRead)
+                }
+                ForEach(store.outgoing.filter { $0.roomId == room.id }) { pending($0) }
+                ForEach(store.photos.filter { $0.roomId == room.id }) { SendingPhotoBubble(item: $0) }
+                if let who = store.typing[room.id]?.user {
+                    Text("\(store.user(who).name)さんが入力中…")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
+                }
+                if room.isSecretary, store.thinking != nil {
+                    Text("考えています…").font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollPosition($position)
+        // Rows of different heights and a long draft leave the anchor short of the end.
+        .task {
+            try? await Task.sleep(for: .milliseconds(50))
+            position.scrollTo(edge: .bottom)
+        }
+        // Go to what I just sent, even from further up.
+        .onChange(of: store.outgoing.last { $0.roomId == room.id }?.id) { _, id in if id != nil { toBottom() } }
+        .onChange(of: store.photos.last { $0.roomId == room.id }?.id) { _, id in if id != nil { toBottom() } }
+        .onChange(of: messages.last?.seq) { if messages.last?.senderId == me { toBottom() } }
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationBarTitleDisplayMode(.inline)
+        // A chat opened from the list fills the screen, as in Messages.
+        .toolbar(width == .compact && !room.isSecretary ? .hidden : .automatic, for: .tabBar)
+        #endif
+        .bottomBar {
+            if let stop = store.stop(in: room) { StopNotice(room: room, stop: stop) } else {
+                VStack(spacing: 0) {
+                    if bot != nil {
+                        Text("人ではなくボットです。ここに書いたことは、ボットを動かしている人が読めます。")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            .padding(.horizontal, 16).padding(.top, 8)
+                    }
+                    composer
+                }
+            }
+        }
+        .navigationTitle(room.name(for: me))
+        .toolbar {
+            if room.kind == "group" {
+                ToolbarItem(placement: .primaryAction) { Button("メンバー", systemImage: "person.2") { sheet = .members } }
+            } else if room.isSecretary {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu("その他", systemImage: "ellipsis") {
+                        Button("秘書を使うのをやめる", systemImage: "hand.raised") { store.aiAllowed = false }
+                    }
+                }
+            } else if room.kind == "direct" {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu("その他", systemImage: "ellipsis") {
+                        #if os(iOS)
+                        MuteButton(room: room)
+                        #endif
+                        if let bot {
+                            if store.bots.contains(bot) { Button("このボットを削除", systemImage: "trash", role: .destructive) { deleting = true } }
+                        } else {
+                            Button("通報", systemImage: "exclamationmark.bubble") { sheet = .report }
+                        }
+                    }
+                }
+            }
+        }
+        .photosPicker(isPresented: $choosing, selection: $chosen, maxSelectionCount: 10, selectionBehavior: .ordered, matching: .images)
+        .onChange(of: chosen) { _, items in
+            guard !items.isEmpty else { return }
+            chosen = []
+            Task { await send(items) }
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $opened) { message in if let photo = message.photo { PhotoPage(message: message, photo: photo) } }
+        #else
+        .sheet(item: $opened) { message in if let photo = message.photo { PhotoPage(message: message, photo: photo) } }
+        #endif
+        .modifier(DeleteBot(bot: deleting ? bot : nil) { deleting = false })
+        // Makes way for an invite opened from outside the app.
+        .onChange(of: store.openedInvite) { _, code in if code != nil { (sheet, opened) = (nil, nil) } }
+        .sheet(item: $sheet) { sheet in
+            Group {
+                switch sheet {
+                case .members: MembersView(room: store.room(room.id) ?? room, open: open)
+                case .report: ReportView(room: room)
+                case .assist(let what): AssistSheet(what: what, room: room) { text.wrappedValue += (trimmed.isEmpty ? "" : "\n") + $0 }
+                case .poll(let title): PollSheet(room: room.id, title: title)
+                case .plan(let title): PlanSheet(room: room.id, card: nil, title: title)
+                case .change(let card): PlanSheet(room: room.id, card: card, title: card.title)
+                }
+            }
+            .modifier(IntruderWarning())
+        }
+    }
+
+    private func toBottom() {
+        withAnimation { position.scrollTo(edge: .bottom) }
+    }
+
+    // MARK: Messages
+
+    private var newcomers: [(seq: Int64, who: [String])] {
+        (store.messages[room.id] ?? []).filter { $0.kind == "people" }.map { ($0.seq, $0.change?.in ?? []) }
+    }
+
+    private func readers(of message: Message) -> Int {
+        if room.isSecretary { return 0 }
+        let here = Set(room.members.map(\.id))
+        // Whoever came later has not seen it, although their place in the chat is further on.
+        let later = newcomers.filter { $0.seq > message.seq }.reduce(into: Set<String>()) { $0.formUnion($1.who) }
+        return room.reads.filter { $0.key != me && $0.value >= message.seq && here.contains($0.key) && !later.contains($0.key) }.count
+    }
+
+    private func row(_ message: Message, after previous: Message?, showsRead: Bool) -> some View {
+        let mine = message.senderId == me && message.answer == nil
+        let pause = previous.map { message.createdAt - $0.createdAt > 30 * 60_000 || !Calendar.current.isDate(message.date, inSameDayAs: $0.date) } ?? true
+        let newSpeaker = pause || previous?.senderId != message.senderId || previous?.isSaid == false || message.answer != nil || previous?.answer != nil || message.missing > 0
+        return VStack(spacing: 4) {
+            if pause {
+                Text("\(Text(message.date.day).bold()) \(message.date.clock)")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 10)
+            }
+            if message.missing > 0 { event("この前に、届かなかったメッセージが\(message.missing)件あります") }
+            if message.isSaid {
+                said(message, mine: mine, newSpeaker: newSpeaker, showsRead: showsRead)
+                    .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+                    .padding(mine ? .leading : .trailing, 48)
+            } else if message.kind != "lost" {
+                event(store.text(of: message, in: room))
+            }
+        }
+        .padding(.top, newSpeaker ? 10 : 2)
+    }
+
+    /// Something that happened, rather than something said.
+    private func event(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.vertical, 6)
+    }
+
+    private func said(_ message: Message, mine: Bool, newSpeaker: Bool, showsRead: Bool) -> some View {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+            // Between two people the name goes without saying, unless it is somebody else.
+            if !mine, newSpeaker, room.kind == "group" || !room.members.contains(where: { $0.id == message.senderId }) {
+                Text(store.user(message.senderId).name)
+                    .font(.footnote).foregroundStyle(.secondary).padding(.leading, 14)
+                    .accessibilityHidden(true)
+            }
+            content(message, mine: mine).frame(maxWidth: 480, alignment: mine ? .trailing : .leading)
+            if room.isSecretary, store.thinking == nil, store.online, store.isUnanswered(message) {
+                // It failed, or the app was closed, or this was written on another device.
+                Button("返事をもらう", systemImage: "arrow.clockwise") { Task { await store.answer(message.clientId) } }.buttonStyle(.bordered)
+            }
+            if showsRead {
+                Text(room.kind == "group" ? "既読 \(readers(of: message))" : "既読")
+                    .font(.caption).foregroundStyle(.secondary).padding(.trailing, 4)
+            }
+        }
+    }
+
+    /// What it is the answer to, if that does not stand right above.
+    private func request(of message: Message, _ answer: Message.Answer) -> String? {
+        guard let at = messages.firstIndex(where: { $0.id == message.id }), at > 0 else { return nil }
+        let above = messages[at - 1]
+        if above.clientId == answer.to || above.answer?.to == answer.to { return nil }
+        return messages.last { $0.isText && $0.clientId == answer.to }?.body
+    }
+
+    @ViewBuilder private func content(_ message: Message, mine: Bool) -> some View {
+        if let card = message.card {
+            CardView(card: card, room: room) { sheet = .change(card) }
+        } else if let answer = message.answer {
+            AnswerView(answer: answer, request: request(of: message, answer), isSettled: messages.contains { $0.answer?.to == answer.to && $0.answer?.wantsChat == false }, open: open)
+        } else if let photo = message.photo {
+            PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }
+        } else {
+            bubble(message, mine: mine)
+        }
+    }
+
+    private func bubble(_ message: Message, mine: Bool) -> some View {
+        Text(message.body.linked(underlined: mine)).modifier(Bubble(mine: mine))
+            .accessibilityLabel("\(mine ? "自分" : store.user(message.senderId).name)、\(message.body)")
+            .accessibilityValue(message.date.clock)
+            .contextMenu {
+                Section(message.date.clock + (message.again ? "・あとから届きました" : "")) {
+                    Button("コピー", systemImage: "doc.on.doc") { copyText(message.body) }
+                    if canPost {
+                        Button("投票にする", systemImage: "chart.bar") { sheet = .poll(message.body) }
+                        Button("予定にする", systemImage: "calendar") { sheet = .plan(message.body) }
+                    }
+                }
+            }
+    }
+
+    private func pending(_ item: Outgoing) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(item.body).modifier(Bubble(mine: true)).opacity(0.6)
+            if item.held {
+                Menu {
+                    Button("もう一度送信", systemImage: "arrow.clockwise") { store.retry(item) }
+                    Button("削除", systemImage: "trash", role: .destructive) { store.discard(item) }
+                } label: {
+                    Label("未送信", systemImage: "exclamationmark.circle.fill").font(.footnote).foregroundStyle(.red)
+                        .frame(minHeight: 32)
+                }
+                .buttonStyle(.plain).fixedSize()
+            } else if !store.online {
+                Text(item.isOld ? "時間がたったので、自動では送りません" : "つながったら送ります").font(.footnote).foregroundStyle(.secondary)
+            } else if let why = store.waitingFor[room.id] {
+                Text(why).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48).padding(.top, 2)
+    }
+
+    // MARK: Composer
+
+    private var canPost: Bool { !room.isSecretary && bot == nil && store.stop(in: room) == nil }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if !room.isSecretary, bot == nil {
+                Menu("追加", systemImage: "plus") {
+                    Button("写真", systemImage: "photo") { choosing = true }
+                    Button("投票", systemImage: "chart.bar") { sheet = .poll("") }
+                    Button("予定", systemImage: "calendar") { sheet = .plan("") }
+                    Section("AI") {
+                        Button("返信の案", systemImage: "text.bubble") { sheet = .assist(.replies) }
+                        Button("会話の要約", systemImage: "text.alignleft") { sheet = .assist(.summary) }
+                    }
+                }
+                .labelStyle(.iconOnly).font(.title3).menuIndicator(.hidden).buttonStyle(.plain)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 42, height: 42).contentShape(.circle)
+                .modifier(Floating(shape: .circle))
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                TextField(room.isSecretary ? "秘書に頼む" : "メッセージ", text: text, axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(1...6)
+                    .padding(.leading, 16).padding(.vertical, 10)
+                    .focused($focused)
+                    .onChange(of: text.wrappedValue) { if focused, !trimmed.isEmpty, !room.isSecretary, bot == nil { store.sayTyping(in: room.id) } }
+                    #if os(macOS)
+                    .onSubmit(send)
+                    #endif
+                Button("送信", systemImage: "arrow.up.circle.fill", action: send)
+                    .labelStyle(.iconOnly).font(.title).buttonStyle(.plain)
+                    .symbolRenderingMode(.palette).foregroundStyle(.white, theme.fill)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(width: 44, height: 42)
+                    .opacity(trimmed.isEmpty ? 0 : 1)
+                    .disabled(trimmed.isEmpty)
+            }
+            .modifier(Floating(shape: .rect(cornerRadius: 21)))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    /// One by one: several large photos at once would take too much memory.
+    private func send(_ items: [PhotosPickerItem]) async {
+        var failed = 0
+        for item in items {
+            guard let data = try? await item.loadTransferable(type: Data.self), let picture = await Task.detached(operation: { Picture(data) }).value else {
+                failed += 1
+                continue
+            }
+            store.send(picture, to: room.id)
+        }
+        if failed > 0 { store.error = "\(failed)枚の写真を読み込めませんでした。" }
+    }
+
+    private func send() {
+        let body = trimmed
+        guard !body.isEmpty else { return }
+        store.send(body, to: room.id)
+    }
+
+}
+
+private extension View {
+    /// The system's bar softens what scrolls behind it; before that, a plain inset.
+    @ViewBuilder func bottomBar(@ViewBuilder _ content: () -> some View) -> some View {
+        if #available(iOS 26, macOS 26, *) {
+            safeAreaBar(edge: .bottom, spacing: 0, content: content)
+        } else {
+            safeAreaInset(edge: .bottom, spacing: 0, content: content)
+        }
+    }
+}
+
+private struct Bubble: ViewModifier {
+    @Environment(\.theme) private var theme
+    let mine: Bool
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .foregroundStyle(mine ? theme.bubbleText : .primary)
+            .tint(mine ? theme.bubbleLink : theme.accent)
+            .background(mine ? theme.bubble : .received, in: .rect(cornerRadius: 18))
+            #if os(iOS)
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
+            #endif
+    }
+}
+
+/// The system's glass where it exists, a plain material before that.
+private struct Floating<S: Shape>: ViewModifier {
+    let shape: S
+    func body(content: Content) -> some View {
+        if #available(iOS 26, macOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape).overlay { shape.stroke(.quaternary) }
+        }
+    }
+}
+
+extension Color {
+    static let received = Color("Received")
+}
+
+private extension String {
+    private static let detector = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue | NSTextCheckingResult.CheckingType.phoneNumber.rawValue)
+
+    /// Web addresses and phone numbers become links. The text itself always stays as written.
+    func linked(underlined: Bool) -> AttributedString {
+        var out = AttributedString(self)
+        for match in Self.detector?.matches(in: self, range: NSRange(startIndex..., in: self)) ?? [] {
+            let phone = match.phoneNumber.flatMap { URL(string: "tel:" + $0.filter { $0.isNumber || $0 == "+" }) }
+            guard let url = match.url ?? phone, let range = Range(match.range, in: out) else { continue }
+            out[range].link = url
+            if underlined { out[range].underlineStyle = .single }
+        }
+        return out
+    }
+}
+
+/// Takes the place of the text field until what changed is confirmed.
+private struct StopNotice: View {
+    @Environment(Store.self) private var store
+    /// What the person was asked about, so that the answer cannot be used for anything else.
+    @State private var asked: Store.Stop?
+    @State private var busy = false
+    @State private var refusing = false
+    @Environment(\.theme) private var theme
+    let room: Room
+    let stop: Store.Stop
+
+    var body: some View {
+        // At the largest text sizes it may take more than there is room for.
+        ViewThatFits(in: .vertical) {
+            words
+            ScrollView { words }
+        }
+        .frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
+        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .padding(12)
+        .confirmationDialog(question, isPresented: .init(get: { asked != nil }, set: { if !$0 { asked = nil } }), titleVisibility: .visible, presenting: asked) { stop in
+            Button(!isAboutBot ? "確かめた" : isAboutName(stop) ? "この名前で使う" : "同じだった") { Task { await store.accept(stop, in: room) } }
+        } message: { stop in Text(isAboutBot ? isAboutName(stop) ? "鍵は前と同じです。心当たりがないときは、続けないでください。" : "違うときは、続けないでください。" : "このアプリのメッセージではなく、電話や対面で確かめてください。") }
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: symbol).font(.headline)
+            Text(explanation).font(.callout)
+            if let number {
+                Text(number).font(.title3.monospacedDigit().weight(.medium)).textSelection(.enabled)
+                    .accessibilityLabel("確認番号").accessibilityValue(number.map(String.init).joined(separator: " "))
+            }
+            if case .invited(let users) = stop {
+                HStack {
+                    Button("参加する") { decide(users, yes: true) }.buttonStyle(.borderedProminent).tint(theme.fill)
+                    Button("断る", role: .destructive) { refusing = true }.buttonStyle(.bordered)
+                }
+                .disabled(busy)
+                .confirmationDialog("招待を断りますか？", isPresented: $refusing, titleVisibility: .visible) {
+                    Button("断る", role: .destructive) { decide(users, yes: false) }
+                } message: { Text("断ったことは、グループに表示されます。ほかの端末でも、このグループには参加しません。") }
+            } else if case .another(let users) = stop {
+                HStack {
+                    Button("この端末で使う") { decide(users, yes: true) }.buttonStyle(.borderedProminent).tint(theme.fill)
+                    if !room.isSecretary { Button("グループから退出", role: .destructive) { refusing = true }.buttonStyle(.bordered) }
+                }
+                .disabled(busy)
+                .confirmationDialog("グループから退出しますか？", isPresented: $refusing, titleVisibility: .visible) {
+                    Button("退出する", role: .destructive) { decide(users, yes: false) }
+                } message: { Text("この端末だけでなく、あなたのすべての端末で退出します。") }
+            } else if canAccept {
+                Button(isAboutBot ? "確かめた" : "本人に確かめた") { asked = stop }.buttonStyle(.bordered)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+    }
+
+    private func decide(_ users: [User], yes: Bool) {
+        busy = true
+        Task {
+            await store.decide(users, in: room, yes: yes)
+            busy = false
+        }
+    }
+
+    private var canAccept: Bool {
+        switch stop {
+        case .person(_, .mismatch), .person(_, .closed), .broken, .invited, .another, .starting, .out: false
+        default: true
+        }
+    }
+
+    private var number: String? {
+        guard case .person(let user, .newKey(let list)) = stop else { return nil }
+        return store.number(of: user, list)
+    }
+
+    private var symbol: String {
+        switch stop {
+        case .person(_, .closed): "person.slash"
+        case .person, .broken: "exclamationmark.shield"
+        case .invited: "person.2"
+        case .another: "iphone.badge.exclamationmark"
+        case .starting: "hourglass"
+        case .out: "rectangle.portrait.and.arrow.right"
+        }
+    }
+
+    private var title: String {
+        switch stop {
+        case .person(let user, .newKey) where user.isBot: "\(user.name)か確かめてください"
+        case .person(let user, .closed) where user.isBot: "このボットは削除されました"
+        case .person(let user, let doubt) where user.isBot && doubt == .mismatch: "\(user.name)の情報を確かめられません"
+        case .person(let user, .newKey): store.isAnew(user) ? "\(user.name)さんの新しいアカウントです" : "\(user.name)さんか確かめてください"
+        case .person(let user, .renamed(let before)) where user.isBot: "\(before)の名前が「\(user.name)」に変わりました"
+        case .person(_, .closed): "このアカウントは、もう使われていません"
+        case .person(let user, .renamed(let before)): "\(before)さんの名前が「\(user.name)」に変わりました"
+        case .person(let user, .mismatch): "\(user.name)さんの情報を確かめられません"
+        case .invited: "参加しますか？"
+        case .another: "この端末でも使いますか？"
+        case .starting: "準備しています"
+        case .out: "このグループには、もう参加していません"
+        case .broken: "このトークの情報を確かめられません"
+        }
+    }
+
+    private var explanation: String {
+        switch stop {
+        case .person(let user, .closed) where user.isBot: "これまでの会話は残っています。"
+        case .person(let user, .newKey) where user.isBot: "ボットの鍵が、この端末にまだ届いていません。追加した端末でアプリを開くと、自動で確かめます。急ぐときは、ボットの画面に出ている「確認番号」が下と同じか見てください。"
+        case .person(let user, .closed(let anew)): anew ? "\(user.name)さんは、アカウントをはじめ直しました。新しいアカウントから友だち申請が届きます。これまでの会話は残っています。" : "これまでの会話は残っています。"
+        case .person(let user, .newKey): (store.isAnew(user) ? "前と同じ ID です。はじめ直したのかもしれませんが、別の人のおそれもあります。" : store.isUnlisted(user.id) ? "サーバーの公開の記録と合わない鍵です。別の人のおそれがあります。" : "この端末が知っている情報と違います。別の人のおそれがあります。") + "電話で、相手のアカウントの画面にある「確認番号」が下と同じか聞いてください。会えるなら、QR コードを読み取っても確かめられます。"
+        case .person(let user, .renamed) where user.isBot: "鍵は前と同じです。追加したときの名前と違うので、確かめてください。"
+        case .person(let user, .renamed): "ID は @\(user.handle) です。別の人と入れ替わっていないか、電話などで本人に確かめてください。"
+        case .person(_, .mismatch), .broken: "サーバーから届いた情報が、前と食い違っています。直るまで、このトークには送れません。"
+        case .another where room.isSecretary: "前の端末を外したため、確かめています。この部屋にいるのは、あなただけです。"
+        case .another(let users): "あなたのアカウントは、このグループに入っています。\(names(users))がいます。心当たりがあれば、この端末でも使えます。"
+        case .invited(let users): "\(names(users))がいます。知らない人がいるときは、断れます。断ったことは、グループに表示されます。"
+        case .starting: "ほかの端末か、グループを作った人の端末がつながると、使えるようになります。"
+        case .out: "これまでの会話は、この端末に残っています。"
+        }
+    }
+
+    private func names(_ users: [User]) -> String {
+        users.map { $0.handle.isEmpty ? $0.name : "\($0.name)（@\($0.handle)）" }.joined(separator: "、")
+    }
+
+    private func isAboutName(_ stop: Store.Stop) -> Bool { if case .person(_, .renamed) = stop { true } else { false } }
+
+    private var isAboutBot: Bool { if case .person(let user, _) = stop { user.isBot } else { false } }
+
+    private var question: String {
+        if case .person(let user, .newKey) = asked, user.isBot { return "ボットの画面の確認番号と同じでしたか？" }
+        if case .person(let user, _) = asked, user.isBot { return "「\(user.name)」という名前で使いますか？" }
+        if case .person(let user, _) = asked { return "\(user.name)さん本人と話して確かめましたか？" }
+        return ""
+    }
+}

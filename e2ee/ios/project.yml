@@ -1,0 +1,30 @@
+name: Trial
+options: {bundleIdPrefix: app.e2ee, deploymentTarget: {iOS: "18.0"}}
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    ARCHS: arm64
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    SWIFT_OBJC_BRIDGING_HEADER: Shared/e2ee.h
+    LIBRARY_SEARCH_PATHS: $(SRCROOT)/../target/aarch64-apple-ios-sim/release
+    OTHER_LDFLAGS: -le2ee
+targets:
+  Trial:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies: [{target: TrialExtension}]
+    entitlements: {path: App/App.entitlements, properties: {com.apple.security.application-groups: [group.app.e2ee.trial]}}
+    info: {path: App/Info.plist, properties: {CFBundleDisplayName: 暗号化の試作, UILaunchScreen: {}}}
+    settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: app.e2ee.trial}}
+  TrialExtension:
+    type: app-extension
+    platform: iOS
+    sources: [Extension, Shared]
+    entitlements: {path: Extension/Extension.entitlements, properties: {com.apple.security.application-groups: [group.app.e2ee.trial]}}
+    info:
+      path: Extension/Info.plist
+      properties:
+        NSExtension: {NSExtensionPointIdentifier: com.apple.usernotifications.service, NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService}
+    settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: app.e2ee.trial.extension}}

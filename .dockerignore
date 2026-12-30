@@ -1,0 +1,9 @@
+# Only what the server is made of. No keys, databases or settings from this computer.
+*
+!keys
+!server
+**/target
+**/.env*
+**/*.db*
+**/*.p8
+**/*.pem

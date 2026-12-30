@@ -1,0 +1,12 @@
+target/
+build/
+node_modules/
+.wrangler/
+.dev.vars*
+wrangler.test.toml
+*.db*
+server/files/
+*.xcodeproj/
+.DS_Store
+.env
+.claude/

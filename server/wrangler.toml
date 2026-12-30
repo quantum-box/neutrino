@@ -1,0 +1,34 @@
+# The server on Cloudflare: see src/worker.rs. Secrets are not in here: README.md says how to set them.
+name = "neutrino"
+main = "build/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "worker-build --release"
+
+[[durable_objects.bindings]]
+name = "SERVER"
+class_name = "Server"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Server"]
+
+# Photos, which the phones have sealed. Make it once before the first deploy: see README.md.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "neutrino-files"
+
+# For each address, in one minute. Much stricter ones for each phone number, person and question
+# are in the server itself.
+[[ratelimits]]
+name = "STRANGERS"
+namespace_id = "1"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "EVERYBODY"
+namespace_id = "2"
+simple = { limit = 1500, period = 60 }

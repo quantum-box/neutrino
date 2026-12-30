@@ -1,0 +1,16 @@
+[package]
+name = "native"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+# The shared library for Android: the same keys, encrypted chats and storage as on Apple devices.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+keys = { path = "../../keys" }
+vault = { path = "../../vault" }
+jni = "0.22"
+# Android has no system cryptography for SQLCipher, so OpenSSL is built in.
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher-vendored-openssl"] }

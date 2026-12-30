@@ -1,0 +1,92 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server
+            keys
+      - run: cargo test --locked
+        working-directory: keys
+      - run: cargo test --locked
+        working-directory: server
+
+  # What runs on the phones, without a server.
+  devices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: e2ee
+      - run: cargo fetch --locked && ./run-tests.sh
+        working-directory: e2ee
+
+  # The apps' parts and the bot talk to the real server: once as a program, once as the Worker, in
+  # Cloudflare's own runtime but on this machine. Nothing is sent to Cloudflare.
+  together:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [program, worker]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.server }}
+          workspaces: |
+            server
+            e2ee
+            vault
+            bot
+      - if: matrix.server == 'program'
+        run: cargo build --locked
+        working-directory: server
+      - if: matrix.server == 'worker'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - if: matrix.server == 'worker'
+        run: |
+          command -v worker-build || cargo install worker-build --version 0.10.0 --locked
+          worker-build --release
+          cd worker-tests
+          npm ci
+          npm run check
+          npm test
+          echo "CHAT_SERVER=$PWD/chat-server.mjs" >> "$GITHUB_ENV"
+        working-directory: server
+        env:
+          WRANGLER_SEND_METRICS: false
+      - run: cargo test --locked --test real
+        working-directory: e2ee
+      - run: cargo test --locked
+        working-directory: vault
+      - run: cargo test --locked
+        working-directory: bot
