@@ -211,7 +211,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
                     Text("新しい${arrival.name}がログインを待っています", style = MaterialTheme.typography.titleMedium)
                 }
                 Text("自分の端末なら、画面の QR コードを読み取って追加してください。覚えがなければ、何もしないでください。", style = MaterialTheme.typography.bodyMedium)
-                OutlinedButton({ nav.open(Screen.AddDevice) }) { Text("端末を追加") }
+                OutlinedButton({ nav.open(Screen.AddDevice()) }) { Text("端末を追加") }
             }
         }
     }

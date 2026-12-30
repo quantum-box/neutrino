@@ -94,6 +94,7 @@ pub fn app(state: State) -> Router {
         .route("/d", get(crate::links::device))
         .route("/b", get(crate::links::bot))
         .route("/.well-known/apple-app-site-association", get(crate::links::apple))
+        .route("/.well-known/assetlinks.json", get(crate::links::android))
         .route("/v1/rooms/{id}/read", post(read))
         .route("/v1/rooms/{id}/mute", put(push::mute).delete(push::unmute))
         .route("/v1/push", put(push::register).delete(push::unregister))

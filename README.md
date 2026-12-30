@@ -103,6 +103,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `ANTHROPIC_API_KEY` | 秘書の AI の鍵 |
 | `APPLE_BUNDLE_ID` | Apple でのサインインに使うアプリの ID |
 | `APPLE_TEAM_ID` | Apple の開発者チームの ID。上の ID と両方あると、QR コードやリンクを iPhone のカメラで読んだときにアプリが開く |
+| `ANDROID_PACKAGE`、`ANDROID_CERTS` | Android のアプリの ID と、署名の鍵の SHA-256（複数ならコンマで区切る）。両方あると、Android でも同じようにアプリが開く。確かめ方は [docs/android-push.md](docs/android-push.md#6-リンクでアプリを開く) |
 | `GOOGLE_CLIENT_ID` | Google でのログインに使う、ウェブ用クライアントの ID。作り方は [docs/android-push.md](docs/android-push.md) |
 | `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
 | `APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_HOST` | 通知の鍵と一緒に使う値 |
@@ -145,7 +146,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 ./bot/target/release/musubi-bot ./my-bot -- python3 bot/examples/echo.py
 ```
 
-1. 画面に出る QR コードを、iPhone のカメラか、アプリの「アカウント」→「ボット」→「ボットを追加」で読み取ります。追加されるまで、コードは人に見せないでください。
+1. 画面に出る QR コードを、スマホのカメラか、アプリの「アカウント」→「ボット」→「ボットを追加」で読み取ります。追加されるまで、コードは人に見せないでください。
 2. プログラムには、持ち主が書いた文が `{"id","text","at"}` で1行ずつ届きます。`{"text":"..."}` を1行で出すと返事になります。出力はすぐに流してください(Python なら `flush=True`)。
 3. `./my-bot` にはボットの鍵と会話が入ります。同じフォルダーで始めれば続きから動きます。バックアップから戻したり、2か所で同時に使ったりはできません。
 

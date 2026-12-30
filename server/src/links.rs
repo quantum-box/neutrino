@@ -1,5 +1,5 @@
 //! What the QR codes of the apps and of bots point to, so that a phone's own camera can read them.
-//! With the app on the phone, iOS opens the app and never asks this server. Everybody else gets a
+//! With the app on the phone, the phone opens the app and never asks this server. Everybody else gets a
 //! page. What matters in a code comes after the `#`, which no browser sends: neither this server
 //! nor anything in front of it can see or keep it. So the pages must not load or run anything.
 use axum::{
@@ -66,8 +66,36 @@ fn association(team: &str, bundle: &str) -> Value {
     }] } })
 }
 
+/// The same for Android. A phone asks once, when the app is installed.
+pub async fn android() -> Response {
+    match (clock::setting("ANDROID_PACKAGE"), clock::setting("ANDROID_CERTS")) {
+        (Some(package), Some(certs)) => Json(statement(&package, &certs)).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// `certs`: the SHA-256 fingerprints of the keys that sign the app, with commas between them.
+fn statement(package: &str, certs: &str) -> Value {
+    json!([{
+        "relation": ["delegate_permission/common.handle_all_urls"],
+        "target": {
+            "namespace": "android_app",
+            "package_name": package,
+            "sha256_cert_fingerprints": certs.split(',').map(str::trim).filter(|c| !c.is_empty()).collect::<Vec<_>>(),
+        },
+    }])
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn android_hears_of_every_key() {
+        let told = super::statement("app.example", "AA:01, BB:02,");
+        assert_eq!(told[0]["relation"][0], "delegate_permission/common.handle_all_urls");
+        assert_eq!(told[0]["target"]["package_name"], "app.example");
+        assert_eq!(told[0]["target"]["sha256_cert_fingerprints"], serde_json::json!(["AA:01", "BB:02"]));
+    }
+
     #[test]
     fn only_the_links_open_the_app() {
         let told = super::association("TEAM", "app.example");
