@@ -4,7 +4,8 @@
 <path d="M14 104H34" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M6 124H26" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M18 144H38" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M80 184C78 150 90 136 120 136C150 136 162 150 160 184Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M80 184C78 150 90 136 120 136C150 136 162 150 160 184Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M80 184C78 150 90 136 120 136C150 136 162 150 160 184" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M60 72C56 44 58 28 66 22C76 22 90 34 98 44Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M68 56 69 36 84 46Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M180 72C184 44 182 28 174 22C164 22 150 34 142 44Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
@@ -35,7 +36,8 @@
 <path d="M14 104H34" fill="none" stroke="#8CCBF5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M6 124H26" fill="none" stroke="#8CCBF5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M18 144H38" fill="none" stroke="#8CCBF5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M80 184C78 150 90 136 120 136C150 136 162 150 160 184Z" fill="#FFF3DC" stroke="#5C4033" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M80 184C78 150 90 136 120 136C150 136 162 150 160 184Z" fill="#FFF3DC"/>
+<path d="M80 184C78 150 90 136 120 136C150 136 162 150 160 184" fill="none" stroke="#5C4033" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M60 72C56 44 58 28 66 22C76 22 90 34 98 44Z" fill="#FFF3DC" stroke="#5C4033" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M68 56 69 36 84 46Z" fill="#FFCFC4" stroke="#FFCFC4" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M180 72C184 44 182 28 174 22C164 22 150 34 142 44Z" fill="#FFF3DC" stroke="#5C4033" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>

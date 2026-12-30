@@ -83,7 +83,10 @@ class Picture:
     def arm(self, x, y, turn): self.oval(x, y, 13, 22, FUR, turn=turn)
 
     def cat(self, eyes="open", mouth="smile", arms="down", tilt=0):
-        self.shape([(80, 184), ((78, 150), (90, 136), (120, 136)), ((150, 136), (162, 150), (160, 184))], FUR)
+        # Open at the bottom, where the words are.
+        body = [(80, 184), ((78, 150), (90, 136), (120, 136)), ((150, 136), (162, 150), (160, 184))]
+        self.shape(body, FUR, None, 0)
+        self.shape(body, closed=False)
         if arms == "up": self.arm(58, 126, -35); self.arm(182, 126, 35)
         for s in (-1, 1):
             self.shape([(120 + s * 60, 72), ((120 + s * 64, 44), (120 + s * 62, 28), (120 + s * 54, 22)), ((120 + s * 44, 22), (120 + s * 30, 34), (120 + s * 22, 44))], FUR)
