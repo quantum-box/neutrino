@@ -420,3 +420,19 @@ fn what_nobody_could_use_is_refused() {
     }
     assert!(!is_valid("call_end", &json!({ "call": id, "how": "answered", "secs": -1 }).to_string()));
 }
+
+/// Trying dead addresses takes the other device seconds.
+#[test]
+fn addresses_that_lead_nowhere_are_not_told() {
+    let mut w = World::new(&[0, 1]);
+    w.talk(0, 1);
+    let call = w.call(0);
+    let line = |how: &str, address: &str, kind: &str| format!("candidate:1 1 {how} 2122260223 {address} 50000 typ {kind} generation 0");
+    let good = [line("udp", "192.168.1.5", "host"), line("udp", "2001:db8::5", "host"), line("UDP", "a1b2.local", "host"), line("udp", "203.0.113.9", "srflx raddr 0.0.0.0 rport 0"), line("udp", "198.51.100.7", "relay")];
+    let dead = [line("tcp", "192.168.1.5", "host tcptype active"), line("udp", "fe80::1c2b", "host"), line("udp", "169.254.10.1", "host"), line("udp", "127.0.0.1", "host"), line("udp", "::1", "host")];
+    for candidate in dead.iter().chain(&good).cloned() {
+        w.give(0, Event::Found { call: call.clone(), candidate: Candidate { candidate, mid: Some("0".into()), line: 0 } });
+    }
+    w.wait(1000);
+    assert_eq!(w.phones[1].candidates[1..], good);
+}

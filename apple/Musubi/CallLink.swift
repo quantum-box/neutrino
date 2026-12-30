@@ -64,6 +64,10 @@ final class CallLink {
         how.rtcpMuxPolicy = .require
         // From Wi-Fi to the mobile network and back without a gap.
         how.continualGatheringPolicy = .gatherContinually
+        // Every address that leads nowhere costs time: see `is_of_use` in calls.rs. And try them faster than usual.
+        how.tcpCandidatePolicy = .disabled
+        how.disableLinkLocalNetworks = true
+        how.iceCheckIntervalWeakConnectivity = 20
         let watcher = Watcher(self)
         guard let link = Self.factory.peerConnection(with: how, constraints: Self.nothing, delegate: watcher) else { throw TalkError(word: "trouble") }
         (self.link, self.watcher) = (link, watcher)

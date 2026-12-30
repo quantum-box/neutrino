@@ -97,6 +97,9 @@ class CallLink(private val call: String, servers: Deferred<List<Calls.Server>>?,
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             // From Wi-Fi to the mobile network and back without a gap.
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            // Every address that leads nowhere costs time: see `is_of_use` in calls.rs. And try them faster than usual.
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
+            iceCheckIntervalWeakConnectivityMs = 20
         }
         val link = factory.createPeerConnection(how, Watcher()) ?: error("no connection")
         this.link = link

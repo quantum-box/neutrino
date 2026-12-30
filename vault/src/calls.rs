@@ -184,6 +184,23 @@ pub struct Candidate {
     pub line: i32,
 }
 
+impl Candidate {
+    /// The other device tries one address after another, which takes seconds if most are dead: a
+    /// phone or a Mac has many networks that lead nowhere. So these are not told. Addresses that hold
+    /// for one cable only, such as those of VPNs and of AirDrop. And TCP, which two phones hardly
+    /// ever reach each other by. A relay is always told, as UDP, however this device gets there.
+    fn is_of_use(&self) -> bool {
+        let words: Vec<&str> = self.candidate.split_ascii_whitespace().collect();
+        let (Some(how), Some(address)) = (words.get(2), words.get(4)) else { return true };
+        let is_near = match address.parse() {
+            Ok(std::net::IpAddr::V4(a)) => a.is_link_local() || a.is_loopback(),
+            Ok(std::net::IpAddr::V6(a)) => a.is_unicast_link_local() || a.is_loopback(),
+            Err(_) => false,
+        };
+        !how.eq_ignore_ascii_case("tcp") && !is_near
+    }
+}
+
 /// Everything that a device has to say at one moment.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Beat {
@@ -451,7 +468,7 @@ impl Calls {
                 }
             }
             Event::Found { call, candidate } => {
-                if let Some(c) = self.this(&call).filter(|c| c.candidates.len() < MOST_CANDIDATES) {
+                if let Some(c) = self.this(&call).filter(|c| c.candidates.len() < MOST_CANDIDATES && candidate.is_of_use()) {
                     c.candidates.push(candidate);
                     c.due = c.due.min(now + GATHER);
                 }
