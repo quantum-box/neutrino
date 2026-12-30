@@ -63,7 +63,7 @@ struct WaitingView: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 8)
                     }
                 } header: { Text("前の端末がある") } footer: {
-                    Text("前の端末でアカウントの画面から「スマホを替える・なくした」→「新しい端末を追加」を開き、この QR コードを読み取ってください。前の端末が iPhone なら、カメラアプリで読み取っても開きます。")
+                    Text("前の端末でアカウントの画面から「スマホを替える・なくした」→「新しい端末を追加」を開き、この QR コードを読み取ってください。前の端末のカメラアプリで読み取っても開きます。")
                 }
                 Section {
                     Button("復元コードを入力") { typing = true }
