@@ -708,7 +708,7 @@ pub struct Keys {
     phone: Option<String>,
     apple: bool,
     google: bool,
-    /// Whether they are a member at Tachyon, and can be asked about there. Then that is where they leave.
+    /// Whether they are a member of our directory at Tachyon, and can be asked about there. Then that is where they leave.
     tachyon: bool,
     /// The number of the current recovery code's box, and the key of the history sealed for it.
     code_n: i64,
@@ -740,7 +740,7 @@ pub async fn keys(Ctx(state): Ctx<State>, visitor: Visitor) -> Api<Keys> {
         phone: logins.iter().find(|l| l.0 == "phone").map(|l| format!("…{}", &l.1[l.1.len() - 4..])),
         apple: logins.iter().any(|l| l.0 == "apple"),
         google: logins.iter().any(|l| l.0 == "google"),
-        tachyon: state.member.is_some() && logins.iter().any(|l| l.0 == "tachyon"),
+        tachyon: state.member.as_ref().is_some_and(|m| logins.iter().any(|l| l.0 == "tachyon" && m.within(&l.1).is_some())),
         code_n: db::query_scalar("SELECT CAST(COALESCE(JSON_EXTRACT(box, '$.n'), 0) AS INTEGER) FROM recovery WHERE user_id = ?").bind(id).fetch_one(db).await?,
         code_parcel,
         leaves_at: db::query_scalar("SELECT leaves_at FROM users WHERE id = ?").bind(id).fetch_one(db).await?,

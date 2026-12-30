@@ -268,6 +268,8 @@ async fn whoever_leaves_from_another_app_is_found() {
     let (a, b, c) = (join(&s, &t, "eu_a", "aoi").await, join(&s, &t, "eu_unknown", "haru").await, s.join("yui").await);
     // Of a directory from before, about which this one knows nothing.
     db::query("INSERT INTO logins (kind, subject, user_id) VALUES ('tachyon', 'eud_0/eu_c', ?)").bind(&c.id).execute(&s.state.db).await.unwrap();
+    assert_eq!(s.get(&a.token, "/v1/keys").await["tachyon"], true);
+    assert_eq!(s.get(&c.token, "/v1/keys").await["tachyon"], false, "they leave here, as Tachyon's page would not end this account");
     t.left.lock().unwrap().extend(["eu_a".into(), "eu_c".into()]);
     chat_server::look_now(&s.state).await;
     assert!(!is_in(&s, &a).await);

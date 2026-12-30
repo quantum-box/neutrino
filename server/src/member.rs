@@ -134,6 +134,11 @@ impl Member {
         format!("{}/{member}", self.issuer.rsplit('/').next().unwrap_or_default())
     }
 
+    /// The member behind a subject, if it is of this directory. About others Tachyon could not tell us.
+    pub fn within<'a>(&self, subject: &'a str) -> Option<&'a str> {
+        subject.split_once('/').filter(|(_, member)| self.subject(member) == subject).map(|(_, member)| member)
+    }
+
     /// Those of them who left. Anything else, also an error, says nothing of the kind.
     async fn who_left(&self, members: &[&str]) -> Result<Vec<String>, Problem> {
         #[derive(Deserialize)]
@@ -281,8 +286,7 @@ pub async fn recheck(Ctx(state): Ctx<State>, Human(me): Human) -> Api<Value> {
 
 async fn close_those_who_left(state: &State, subjects: Vec<String>) -> Result<usize, Problem> {
     let member = state.member.as_ref().ok_or("not set up")?;
-    // Those of another directory are not asked about: it would not know them.
-    let members: Vec<&str> = subjects.iter().filter_map(|s| s.split_once('/')).filter(|(d, _)| member.issuer.ends_with(&format!("/{d}"))).map(|(_, m)| m).collect();
+    let members: Vec<&str> = subjects.iter().filter_map(|s| member.within(s)).collect();
     let mut count = 0;
     for some in members.chunks(MOST_AT_ONCE) {
         for left in member.who_left(some).await? {
