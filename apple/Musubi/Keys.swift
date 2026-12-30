@@ -195,7 +195,7 @@ func confirmOwner(_ reason: String) async -> Bool {
 
 enum Keychain {
     private static func query(_ name: String, synced: Bool) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.musubi.app", kSecAttrAccount: name, kSecAttrSynchronizable: synced]
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "com.quantumbox.neutrino", kSecAttrAccount: name, kSecAttrSynchronizable: synced]
     }
 
     // MARK: What the notification extension needs too
@@ -203,7 +203,7 @@ enum Keychain {
     /// The same where both can reach it, or nothing in a build without that.
     private static func shared(_ name: String) -> [CFString: Any]? {
         guard Shared.container != nil else { return nil }
-        return query(name, synced: false).merging([kSecAttrService: "dev.musubi.app.shared", kSecAttrAccessGroup: Shared.group]) { $1 }
+        return query(name, synced: false).merging([kSecAttrService: "com.quantumbox.neutrino.shared", kSecAttrAccessGroup: Shared.group]) { $1 }
     }
 
     private static func find(_ item: [CFString: Any]) throws -> Data? {

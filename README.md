@@ -45,7 +45,7 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 
 ## Cloudflare で動かす
 
-サーバーは Cloudflare の Workers でも動きます。プロトタイプは、Workers を動かす Tachyon Cloud Apps に置く予定で、まだどこにも公開していません。
+サーバーは Cloudflare の Workers でも動きます。プロトタイプは、Workers を動かす Tachyon Cloud Apps（https://neutrino.txcloud.app）で試しています。まだ一般には公開していません。
 
 - 受付の Worker の後ろに Durable Object が1つだけあり、データ（中の SQLite）と新着の接続をすべて持ちます。書き込みの順番はここで決まります。
 - 接続元ごとの回数も、ここで最初に数えます。登録やログインなどは1分に60回、全体は1分に1500回までです。`STRANGERS` と `EVERYBODY` で変えられます。
@@ -68,13 +68,20 @@ cd server && worker-tests/node_modules/.bin/wrangler dev --port 8787 --var SMS:l
 
 設定は `tachyon.yaml` にあります。`main` が変わると、Cloud Apps が組み立てて置きます。
 
+iPhone からここにつなぐには、有料の Apple の開発者チームが要ります。
+
+```bash
+rustup target add aarch64-apple-ios && cd apple && ./build-keys.sh aarch64-apple-ios
+TEAM=<チーム ID> ./run-on-iphone.sh <iPhone の UDID> https://neutrino.txcloud.app
+```
+
 - Workers の設定は `tachyon.yaml` から作られます。`server/wrangler.toml` は手元と試験のためのもので、置いた先では使いません。Durable Object や日付を変えるときは、両方を直します。
 - Cloud Apps は手前に自分の Worker を置くので、接続元は `x-txcloud-client-ip` で受け取ります。`TXCLOUD_ORIGIN_TOKEN` と同じ値が `x-txcloud-origin-token` に付いているときだけ信じます。この値は Cloud Apps が自動で渡します。
 
 まだできないこと:
 
 - 運営画面と `operator` の命令は、Workers では使えません。アプリと同じアドレスに出さないためです。
-- 本物の Cloudflare の上では動かしていません。Apple と Google への通知、AI の返事も、Workers からは試していません。
+- Apple と Google への通知、AI の返事は、Workers からは試していません。
 
 ## コンテナで動かす
 

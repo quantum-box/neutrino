@@ -5,7 +5,7 @@ import Security
 /// What the app and its notification extension have in common. Only a build with the App Group has
 /// it; without one, everything stays where only the app can reach it.
 enum Shared {
-    static let group = "group.dev.musubi.app"
+    static let group = "group.com.quantumbox.neutrino"
     static let container: URL? = {
         #if os(iOS)
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)

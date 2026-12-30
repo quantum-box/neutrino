@@ -14,9 +14,9 @@ struct Empty: Codable, Sendable {}
 
 struct API: Sendable {
     /// Override for development with the launch argument `-server http://...`.
-    /// A build for a real phone has the address in `ChatServer`.
+    /// A build for a real phone has the address in `ChatServer`: `https://...`, or a host and port for plain HTTP.
     static let base: URL = {
-        let built = (Bundle.main.object(forInfoDictionaryKey: "ChatServer") as? String).flatMap { $0.isEmpty ? nil : "http://" + $0 }
+        let built = (Bundle.main.object(forInfoDictionaryKey: "ChatServer") as? String).flatMap { $0.isEmpty ? nil : $0.contains("://") ? $0 : "http://" + $0 }
         return URL(string: UserDefaults.standard.string(forKey: "server") ?? built ?? "http://localhost:8787")!
     }()
 
