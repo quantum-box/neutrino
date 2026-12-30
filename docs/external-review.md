@@ -29,7 +29,8 @@ OpenMLS、SQLCipher、Ed25519 などの部品そのものは対象外。使い�
 | 3 | グループの参加と退出、同時の変更、送り直し | `e2ee/src/device.rs`、`vault/src/talk.rs`、`vault/src/resend.rs` |
 | 4 | 会話の控えと機種変更 | `vault/src/history.rs`、`server/src/history.rs` |
 | 5 | 写真の暗号化 | `vault/src/photos.rs`、`server/src/files.rs` |
-| 6 | 端末内の保存、通知の拡張機能との共有、Swift と Kotlin への橋渡し | `vault/src/`、`apple/Musubi/`、`android/native/` |
+| 6 | 通話の鍵の渡し方と、合図の封 | `vault/src/calls.rs`、`server/src/calls.rs` |
+| 7 | 端末内の保存、通知の拡張機能との共有、Swift と Kotlin への橋渡し | `vault/src/`、`apple/Musubi/`、`android/native/` |
 
 設計の全体は [encryption.md](encryption.md)。
 
