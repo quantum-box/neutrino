@@ -1,6 +1,6 @@
 name: Musubi
 options:
-  bundleIdPrefix: dev.musubi
+  bundleIdPrefix: com.quantumbox
   deploymentTarget: { iOS: "18.0", macOS: "15.0" }
 settings:
   SWIFT_VERSION: "6.0"
@@ -37,7 +37,7 @@ targets:
         # To take a notification away once it was read on another device.
         UIBackgroundModes: [remote-notification]
         # Opened by the invite page that the server shows.
-        CFBundleURLTypes: [{ CFBundleURLName: dev.musubi.app, CFBundleURLSchemes: [musubi] }]
+        CFBundleURLTypes: [{ CFBundleURLName: com.quantumbox.neutrino, CFBundleURLSchemes: [musubi] }]
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         # Address of the server, for a build that goes on a real phone. Empty: this Mac.
         ChatServer: $(CHAT_SERVER)
@@ -47,7 +47,7 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: dev.musubi.app
+      PRODUCT_BUNDLE_IDENTIFIER: com.quantumbox.neutrino
       CHAT_SERVER: ""
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -77,7 +77,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: dev.musubi.app.notify
+      PRODUCT_BUNDLE_IDENTIFIER: com.quantumbox.neutrino.notify
       CHAT_SERVER: ""
       TARGETED_DEVICE_FAMILY: "1,2"
       APPLICATION_EXTENSION_API_ONLY: YES
@@ -91,7 +91,7 @@ targets:
       - { path: Notify, includes: [NotificationService.swift] }
       - { path: Musubi, includes: [API.swift, Keys.swift, Models.swift, Note.swift, Talk.swift, Vault.swift] }
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: dev.musubi.trial
+      PRODUCT_BUNDLE_IDENTIFIER: com.quantumbox.neutrino.trial
       GENERATE_INFOPLIST_FILE: YES
       INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking: YES
       "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Notify/Simulator.entitlements

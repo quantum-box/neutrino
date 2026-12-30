@@ -18,4 +18,4 @@ fi
 xcodebuild -project Musubi.xcodeproj -scheme Musubi -destination 'generic/platform=iOS' -derivedDataPath build/device -allowProvisioningUpdates \
   DEVELOPMENT_TEAM="${TEAM:?set TEAM to your Apple developer team}" CODE_SIGN_STYLE=Automatic CHAT_SERVER="$server" build | grep -E 'error:|BUILD'
 xcrun devicectl device install app --device "$udid" build/device/Build/Products/Debug-iphoneos/Musubi.app > /dev/null
-xcrun devicectl device process launch --terminate-existing --device "$udid" dev.musubi.app
+xcrun devicectl device process launch --terminate-existing --device "$udid" com.quantumbox.neutrino

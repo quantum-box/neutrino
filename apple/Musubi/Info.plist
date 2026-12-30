@@ -22,7 +22,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>dev.musubi.app</string>
+			<string>com.quantumbox.neutrino</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>musubi</string>
