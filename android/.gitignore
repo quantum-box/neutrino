@@ -4,3 +4,5 @@ local.properties
 .kotlin/
 native/target/
 app/src/main/jniLibs/
+# Which Firebase project a build belongs to: see docs/android-push.md.
+app/google-services.json

@@ -722,7 +722,10 @@ private enum class AccountPart { Devices, Logins, Delete }
     BackHandler { onBack() }
     LaunchedEffect(Unit) { try { store.loadKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     FormPage("ログイン方法", onBack) {
-        Part(footer = "新しい端末でログインするときの本人確認に使います。") { Fact("電話番号", phone ?: "なし") }
+        Part(footer = "新しい端末でログインするときの本人確認に使います。") { 
+            Fact("電話番号", phone ?: "なし")
+            if (store.keys?.google == true) Fact("Google アカウント", "使えます")
+        }
         Text(if (phone == null) "番号を登録" else "番号を変える", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         if (changing) PhoneProof("新しい番号を確かめます。") { ticket ->
             lasting.async { store.addLogin(ticket) }.await()

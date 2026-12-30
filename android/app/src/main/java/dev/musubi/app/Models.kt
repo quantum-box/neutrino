@@ -149,10 +149,11 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 /** [active] is false while this device waits to be let in. */
 @Serializable data class Session(val token: String, val user: User, val active: Boolean)
 
-/** Proof of a phone number, good for one sign-in. [user]: nobody yet for a new number. */
-@Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null)
+/** Proof of a phone number or Google account, good for one sign-in. [user]: nobody yet for a new one. [byGoogle] is this app's own note. */
+@Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null, val byGoogle: Boolean = false)
 
-@Serializable data class SignInMethods(val phone: Boolean, val apple: Boolean)
+/** [google]: the client id to ask Google with, if that is set up. */
+@Serializable data class SignInMethods(val phone: Boolean, val apple: Boolean, val google: String? = null)
 
 /** Everything about my devices. */
 @Serializable data class MyKeys(
@@ -163,7 +164,7 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
     /** The key of the history, sealed for the recovery code. */
     val codeParcel: String? = null,
     /** When the account will be deleted, 0 if nobody asked for it. */
-    val leavesAt: Long, val devices: List<Device>, val restart: Restart? = null, val phone: String? = null, val apple: Boolean,
+    val leavesAt: Long, val devices: List<Device>, val restart: Restart? = null, val phone: String? = null, val apple: Boolean, val google: Boolean = false,
 ) {
     @Serializable data class Device(val key: String, val name: String, val active: Boolean, val addedAt: Long, val seenAt: Long)
     @Serializable data class Restart(val device: String, val readyAt: Long)

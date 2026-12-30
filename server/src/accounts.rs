@@ -25,7 +25,7 @@ use crate::{
     hub::Event,
     now_ms, push,
     store::User,
-    State,
+    State, Who,
 };
 
 const MINUTE: i64 = 60_000;
@@ -208,11 +208,13 @@ pub async fn still_active(tx: &mut Conn, device: &Option<String>) -> Result<(), 
 
 // ---- proving who you are ----
 
+/// `google` is the client id that the app needs for asking Google. It is not a secret.
 pub async fn methods(Ctx(state): Ctx<State>) -> Json<Value> {
-    Json(json!({ "phone": !matches!(state.sms, Sms::Off), "apple": state.apple.is_some() }))
+    let of = |who| state.signers.iter().find(|s| s.who == who);
+    Json(json!({ "phone": !matches!(state.sms, Sms::Off), "apple": of(Who::Apple).is_some(), "google": of(Who::Google).map(|s| &s.audience) }))
 }
 
-/// Shown once after a phone number or Apple account was proved. Good for one sign-in.
+/// Shown once after a phone number, or an account at Apple or Google, was proved. Good for one sign-in.
 #[derive(Serialize)]
 pub struct Ticket {
     ticket: String,
@@ -358,7 +360,7 @@ pub async fn check_code(Ctx(state): Ctx<State>, Json(input): Json<PhoneCode>) ->
     Ok(Json(write_ticket(&state, "phone", &phone).await?))
 }
 
-pub async fn apple_nonce(Ctx(state): Ctx<State>) -> Api<Value> {
+pub async fn nonce(Ctx(state): Ctx<State>) -> Api<Value> {
     let nonce = random();
     db::query("DELETE FROM nonces WHERE expires_at <= ?").bind(now_ms()).execute(&state.db).await?;
     db::query("INSERT INTO nonces (hash, expires_at) VALUES (?, ?)")
@@ -366,20 +368,28 @@ pub async fn apple_nonce(Ctx(state): Ctx<State>) -> Api<Value> {
         .bind(now_ms() + CODE_LASTS)
         .execute(&state.db)
         .await?;
-    // The app hands Apple only the hash, and Apple signs it.
+    // The app hands Apple or Google only the hash, and they sign it.
     Ok(Json(json!({ "nonce": hash(&nonce) })))
 }
 
 #[derive(Deserialize)]
-pub struct AppleToken {
+pub struct IdentityToken {
     token: String,
 }
 
-pub async fn check_apple(Ctx(state): Ctx<State>, Json(input): Json<AppleToken>) -> Api<Ticket> {
-    let apple = state.apple.as_ref().ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE, "Apple でのログインは、まだ使えません"))?;
-    let failed = || ApiError(StatusCode::UNAUTHORIZED, "Apple での確認ができませんでした。もう一度お試しください");
-    let claims = apple.verify(&input.token).await.map_err(|error| {
-        tracing::warn!(%error, "apple sign-in");
+pub async fn check_apple(Ctx(state): Ctx<State>, Json(input): Json<IdentityToken>) -> Api<Ticket> {
+    check_token(&state, Who::Apple, &input.token, ["Apple でのログインは、まだ使えません", "Apple での確認ができませんでした。もう一度お試しください"]).await
+}
+
+pub async fn check_google(Ctx(state): Ctx<State>, Json(input): Json<IdentityToken>) -> Api<Ticket> {
+    check_token(&state, Who::Google, &input.token, ["Google でのログインは、まだ使えません", "Google での確認ができませんでした。もう一度お試しください"]).await
+}
+
+async fn check_token(state: &State, who: Who, token: &str, [off, not_so]: [&'static str; 2]) -> Api<Ticket> {
+    let signer = state.signers.iter().find(|s| s.who == who).ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE, off))?;
+    let failed = || ApiError(StatusCode::UNAUTHORIZED, not_so);
+    let claims = signer.verify(token).await.map_err(|error| {
+        tracing::warn!(%error, who = who.name(), "sign-in");
         failed()
     })?;
     let fresh = db::query("DELETE FROM nonces WHERE hash = ? AND expires_at > ?")
@@ -390,7 +400,7 @@ pub async fn check_apple(Ctx(state): Ctx<State>, Json(input): Json<AppleToken>) 
     if fresh.rows_affected() == 0 {
         return Err(failed());
     }
-    Ok(Json(write_ticket(&state, "apple", &claims.sub).await?))
+    Ok(Json(write_ticket(state, who.name(), &claims.sub).await?))
 }
 
 #[derive(Deserialize)]
@@ -694,9 +704,10 @@ pub struct Keys {
     sealed: String,
     devices: Vec<DeviceView>,
     restart: Option<Restart>,
-    /// The number to sign in with, all but its end hidden, and whether Apple can be used.
+    /// The number to sign in with, all but its end hidden, and whether Apple and Google can be used.
     phone: Option<String>,
     apple: bool,
+    google: bool,
     /// The number of the current recovery code's box, and the key of the history sealed for it.
     code_n: i64,
     code_parcel: Option<String>,
@@ -726,6 +737,7 @@ pub async fn keys(Ctx(state): Ctx<State>, visitor: Visitor) -> Api<Keys> {
         restart: db::query_as("SELECT device, ready_at FROM restarts WHERE user_id = ?").bind(id).fetch_optional(db).await?,
         phone: logins.iter().find(|l| l.0 == "phone").map(|l| format!("…{}", &l.1[l.1.len() - 4..])),
         apple: logins.iter().any(|l| l.0 == "apple"),
+        google: logins.iter().any(|l| l.0 == "google"),
         code_n: db::query_scalar("SELECT CAST(COALESCE(JSON_EXTRACT(box, '$.n'), 0) AS INTEGER) FROM recovery WHERE user_id = ?").bind(id).fetch_one(db).await?,
         code_parcel,
         leaves_at: db::query_scalar("SELECT leaves_at FROM users WHERE id = ?").bind(id).fetch_one(db).await?,

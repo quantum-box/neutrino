@@ -1,6 +1,6 @@
 mod common;
 
-use chat_server::{now_ms, phone, Apple, RESTART_WAIT};
+use chat_server::{now_ms, phone, Push, Signer, Sms, State, Way, Who, RESTART_WAIT};
 use common::*;
 use futures_util::StreamExt;
 use jsonwebtoken::{jwk::{Jwk, JwkSet}, Algorithm, EncodingKey, Header};
@@ -365,7 +365,7 @@ async fn apple_tokens_are_checked_and_work_once() {
     let key = EncodingKey::from_rsa_pem(include_bytes!("common/test-only-key.pem")).unwrap();
     let mut public = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
     public.common.key_id = Some("k1".into());
-    let s = Server::with(None, Some(Apple::with_keys("com.quantumbox.neutrino".into(), JwkSet { keys: vec![public] }))).await;
+    let s = Server::with(None, Some(Signer::with_keys(Who::Apple, "com.quantumbox.neutrino".into(), JwkSet { keys: vec![public] }))).await;
     let nonce = || async { s.post("", "/v1/apple/nonce", json!({})).await.1["nonce"].clone() };
     let token = |changes: Value| {
         let claims = json!({ "iss": "https://appleid.apple.com", "aud": "com.quantumbox.neutrino", "sub": "person-1", "exp": now_ms() / 1000 + 600 });
@@ -393,6 +393,66 @@ async fn apple_tokens_are_checked_and_work_once() {
     assert_eq!(s.post(&who.token, "/v1/logins", json!({ "ticket": number["ticket"], "signature": "" })).await.0, 403, "not from a stolen phone");
     assert_eq!(move_to(&s, &who, "08012341234").await, 200);
     assert_eq!(s.ticket("08012341234").await["user"]["id"], json!(who.id));
+}
+
+#[tokio::test]
+async fn google_accounts_lead_to_people_too() {
+    let key = EncodingKey::from_rsa_pem(include_bytes!("common/test-only-key.pem")).unwrap();
+    let mut public = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
+    public.common.key_id = Some("k1".into());
+    let s = Server::with(None, Some(Signer::with_keys(Who::Google, "server.example".into(), JwkSet { keys: vec![public] }))).await;
+    assert_eq!(s.get("", "/v1/methods").await, json!({ "phone": true, "apple": false, "google": "server.example" }));
+    let nonce = || async { s.post("", "/v1/google/nonce", json!({})).await.1["nonce"].clone() };
+    let token = |changes: Value| {
+        let claims = json!({ "iss": "https://accounts.google.com", "aud": "server.example", "sub": "1234567890", "exp": now_ms() / 1000 + 600 });
+        let header = Header { kid: Some("k1".into()), ..Header::new(Algorithm::RS256) };
+        jsonwebtoken::encode(&header, &plus(claims, changes), &key).unwrap()
+    };
+    let check = |t: String| s.post("", "/v1/google", json!({ "token": t }));
+    for wrong in [json!({ "iss": "https://appleid.apple.com" }), json!({ "aud": "another.app" }), json!({ "exp": now_ms() / 1000 - 600 })] {
+        assert_eq!(check(token(plus(wrong, json!({ "nonce": nonce().await })))).await.0, 401);
+    }
+    assert_eq!(check(token(json!({}))).await.0, 401, "without a nonce");
+    let good = token(json!({ "nonce": nonce().await }));
+    let (status, ticket) = check(good.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(check(good.clone()).await.0, 401, "a token someone copied");
+    assert_eq!(s.post("", "/v1/apple", json!({ "token": good })).await.0, 503, "only for whom it is set up");
+    let (status, _, who) = s.sign_up("aoi", "x", "", &ticket).await;
+    assert_eq!(status, 200);
+    let keys = s.get(&who.token, "/v1/keys").await;
+    assert_eq!((&keys["apple"], &keys["google"]), (&json!(false), &json!(true)));
+    assert_eq!(check(token(json!({ "nonce": nonce().await }))).await.1["user"]["id"], json!(who.id));
+}
+
+#[tokio::test]
+async fn databases_from_before_google_take_it_and_keep_their_logins() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.db");
+    let open = || State::open(path.to_str().unwrap(), None, Sms::Off, vec![], Push::new(Way::Off));
+    let state = open().await.unwrap();
+    let mut db = state.db.acquire().await.unwrap();
+    db.run(
+        "INSERT INTO users (id, handle, name, kind) VALUES ('u', 'aoi', 'x', 'human');
+         DROP TABLE logins;
+         CREATE TABLE logins (
+           kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple')), subject TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id),
+           PRIMARY KEY (kind, subject), UNIQUE (user_id, kind)
+         );
+         INSERT INTO logins VALUES ('apple', 'person-1', 'u');",
+    )
+    .unwrap();
+    drop(db);
+    drop(state);
+    // Twice, since every start looks.
+    for n in 0..2 {
+        let state = open().await.unwrap();
+        let kept: Vec<String> = chat_server::db::query_scalar("SELECT subject FROM logins WHERE user_id = 'u' AND kind = 'apple'").fetch_all(&state.db).await.unwrap();
+        assert_eq!(kept, ["person-1"]);
+        if n == 0 {
+            chat_server::db::query("INSERT INTO logins (kind, subject, user_id) VALUES ('google', '1', 'u')").execute(&state.db).await.unwrap();
+        }
+    }
 }
 
 #[tokio::test]
