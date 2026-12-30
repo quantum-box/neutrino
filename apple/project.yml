@@ -39,7 +39,7 @@ targets:
         # Opened by the invite page that the server shows.
         CFBundleURLTypes: [{ CFBundleURLName: dev.musubi.app, CFBundleURLSchemes: [musubi] }]
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
-        # Host and port of the server, for a build that goes on a real phone. Empty: this Mac.
+        # Address of the server, for a build that goes on a real phone. Empty: this Mac.
         ChatServer: $(CHAT_SERVER)
     entitlements:
       path: Musubi/Musubi.entitlements
@@ -56,6 +56,7 @@ targets:
       # then only the Simulator has the group, and a build for a phone goes without the extension.
       "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Notify/Simulator.entitlements
       "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]": MusubiNotify.appex
+      "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Musubi/Phone.entitlements
   # Puts names and words into notifications.
   MusubiNotify:
     type: app-extension
