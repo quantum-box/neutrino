@@ -1,6 +1,7 @@
 package dev.musubi.app
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +50,7 @@ import androidx.compose.ui.unit.dp
 import java.text.Normalizer
 import kotlinx.coroutines.delay
 
-/** Prove a phone number, then go on to the account behind it or make one. */
+/** Prove a phone number or Google account, then go on to the account behind it or make one. */
 @Composable fun SignInScreen() {
     val store = LocalStore.current
     var ticket: Ticket? by remember { mutableStateOf(null) }
@@ -58,12 +59,12 @@ import kotlinx.coroutines.delay
         store.wasEnded -> "ログインが終わりました。ほかの端末から外されたか、始め直しを止められたか、アカウントが削除された可能性があります。使うには、もう一度ログインしてください。"
         store.openedInvite == null -> "家族や友だちとのトークと予定を、ひとつに。"
         else -> "招待を受け取りました。ログインすると、続きを開きます。"
-    }) { PhoneProof("") { ticket = it } }
+    }) { Proofs { ticket = it } }
     else if (now.user == null) NewNumber(now) { ticket = null }
     else KnownNumber(now, now.user) { ticket = it }
 }
 
-/** Nobody uses this number yet. Someone with a new number must not end up with a second account. */
+/** Nobody uses this number or Google account yet. Someone with a new one must not end up with a second account. */
 @Composable private fun NewNumber(ticket: Ticket, back: () -> Unit) {
     val store = LocalStore.current
     val work = rememberLasting()
@@ -82,15 +83,15 @@ import kotlinx.coroutines.delay
         fun leave() { found = null; code = ""; work.error = null }
         BackHandler { if (!work.busy) leave() }
         Person(account.name, account.handle)
-        Quiet("続けると、これからはこの電話番号でログインします。前の番号では入れなくなります。")
+        Quiet(if (ticket.byGoogle) "続けると、これからはこの Google アカウントでもログインできます。" else "続けると、これからはこの電話番号でログインします。前の番号では入れなくなります。")
         Problem(work.error)
         GoingIn("このアカウントに戻る", work, account.account, account.handle) { store.comeBack(account, ticket, code) }
         Other("戻る", !work.busy) { leave() }
     }
-    else SignInPage("はじめての番号です", "この番号のアカウントは、まだありません。") {
+    else SignInPage(if (ticket.byGoogle) "はじめてのログインです" else "はじめての番号です", "この${if (ticket.byGoogle) " Google アカウント" else "番号"}のアカウントは、まだありません。") {
         BackHandler(onBack = back)
         MainButton("新しくはじめる") { isNew = true }
-        Quiet("前から使っている方は、新しくはじめないでください。前のスマホが使えるなら、先にそちらの「ログイン方法」で番号を変えます。前の番号が使えるなら、その番号でログインします。どちらもなければ、復元コードを使います。")
+        Quiet(if (ticket.byGoogle) "前から使っている方は、新しくはじめないでください。前と同じ方法でログインするか、復元コードを使います。" else "前から使っている方は、新しくはじめないでください。前のスマホが使えるなら、先にそちらの「ログイン方法」で番号を変えます。前の番号が使えるなら、その番号でログインします。どちらもなければ、復元コードを使います。")
         Other("復元コードがある") { typing = true }
         Other("前からのアカウントでログイン", onClick = back)
     }
@@ -114,6 +115,34 @@ import kotlinx.coroutines.delay
         MainButton("決定", code.isNotEmpty(), work.busy) { submit() }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+/** All that the server lets people sign in with here. */
+@Composable private fun Proofs(onProof: suspend (Ticket) -> Unit) {
+    val work = rememberLasting()
+    val asking = rememberWork()
+    val activity = LocalActivity.current
+    var methods: SignInMethods? by remember { mutableStateOf(null) }
+    fun ask() = asking.run { methods = Api.call("GET", "/v1/methods", null) }
+    LaunchedEffect(Unit) { ask() }
+    val known = methods
+    if (known == null) {
+        Problem(asking.error)
+        MainButton("もう一度つなぐ", busy = asking.busy) { ask() }
+        return
+    }
+    if (known.phone) PhoneProof("", onProof)
+    known.google?.let { client ->
+        Problem(work.error)
+        MainButton("Google で続ける", activity != null, work.busy) {
+            work.run {
+                val nonce: Map<String, String> = Api.call("POST", "/v1/google/nonce", null)
+                val token = Google.token(activity!!, client, nonce["nonce"] ?: "") ?: return@run
+                onProof(Api.call<Ticket, _>("POST", "/v1/google", null, mapOf("token" to token)).copy(byGoogle = true))
+            }
+        }
+    }
+    if (!known.phone && known.google == null) Quiet("このサーバーでは、まだ Android からログインできません。")
 }
 
 /** Asks for a phone number and the code sent to it. [purpose]: a sentence shown above the number, if there is anything to say. */
@@ -194,16 +223,17 @@ import kotlinx.coroutines.delay
     }
 }
 
-/** The number has an account. Numbers get new owners, so ask before going in. */
+/** The number or Google account has an account here. Numbers get new owners, so ask before going in. */
 @Composable private fun KnownNumber(ticket: Ticket, user: User, use: (Ticket?) -> Unit) {
     val store = LocalStore.current
     val work = rememberLasting()
     BackHandler { if (!work.busy) use(null) }
-    SignInPage("あなたのアカウントですか？", "この番号には、すでにアカウントがあります。") {
+    SignInPage("あなたのアカウントですか？", "この${if (ticket.byGoogle) " Google アカウント" else "番号"}には、すでにアカウントがあります。") {
         Person(user.name, user.handle)
         Problem(work.error)
         GoingIn("自分のアカウント", work, ticket.account, user.handle) { store.signIn(ticket) }
-        Other("ほかの人のアカウント", !work.busy) {
+        // Unlike numbers, these are never given to somebody else.
+        if (!ticket.byGoogle) Other("ほかの人のアカウント", !work.busy) {
             work.run {
                 use(try { Api.call<Ticket, _>("POST", "/v1/separate", null, mapOf("ticket" to ticket.ticket)) } catch (e: ApiError) {
                     throw if (e.status == 409) ApiError(409, "このアカウントは最近も使われているので、この番号ではまだ始められません。別の番号を使ってください。") else e

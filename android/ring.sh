@@ -5,5 +5,5 @@
 set -euo pipefail
 touch "$1"
 tail -n 0 -F "$1" | jq --unbuffered -r 'select(.service == "google") | .payload | to_entries[] | "\(.key) \(.value)"' | while read -r name value; do
-    adb shell am broadcast --receiver-foreground -n dev.musubi.app/.PushTrial --es "$name" "$value" </dev/null
+    adb shell am broadcast --receiver-foreground -n com.quantumbox.neutrino/dev.musubi.app.PushTrial --es "$name" "$value" </dev/null
 done

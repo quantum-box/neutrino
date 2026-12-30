@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 -- How a person proves who they are. This alone lets no device in.
 CREATE TABLE IF NOT EXISTS logins (
-  kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple')),
+  kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple', 'google')),
   subject TEXT NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id),
   PRIMARY KEY (kind, subject),
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS phone_codes (
 CREATE TABLE IF NOT EXISTS sms (phone TEXT NOT NULL, sent_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sms_sent ON sms(sent_at);
 CREATE TABLE IF NOT EXISTS nonces (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
--- Proof of a phone number or Apple account, good for one sign-in.
+-- Proof of a phone number, or an account at Apple or Google, good for one sign-in.
 CREATE TABLE IF NOT EXISTS tickets (
   hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

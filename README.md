@@ -103,6 +103,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `ANTHROPIC_API_KEY` | 秘書の AI の鍵 |
 | `APPLE_BUNDLE_ID` | Apple でのサインインに使うアプリの ID |
 | `APPLE_TEAM_ID` | Apple の開発者チームの ID。上の ID と両方あると、QR コードやリンクを iPhone のカメラで読んだときにアプリが開く |
+| `GOOGLE_CLIENT_ID` | Google でのログインに使う、ウェブ用クライアントの ID。作り方は [docs/android-push.md](docs/android-push.md) |
 | `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
 | `APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_HOST` | 通知の鍵と一緒に使う値 |
 | `FCM_KEY` | Android の通知の鍵（サービスアカウントの JSON）の中身。ファイルで渡すなら `FCM_KEY_FILE` |

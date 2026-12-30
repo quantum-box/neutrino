@@ -48,6 +48,9 @@ spec:
         - name: APPLE_TEAM_ID
           valueFrom:
             secret: neutrino/APPLE_TEAM_ID
+        # The same for "Sign in with Google": the web client's ID, which Google shows to anybody. Not its secret.
+        - name: GOOGLE_CLIENT_ID
+          value: 8983716058-08o1mf5o8qr7n685ivih3vu86s7qbhpm.apps.googleusercontent.com
       readinessProof:
         path: /health
         expectedBody: ok
