@@ -49,7 +49,7 @@ spec:
         nodeVersion: "24.22.1"
         installCommand: >-
           export RUSTUP_TOOLCHAIN=1.100.1 &&
-          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown &&
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown --no-self-update &&
           cargo install worker-build@=0.10.0 --locked --root /tmp/tachyon-build-bin
         command: >-
           cd server &&
