@@ -120,15 +120,12 @@ class MainActivity : ComponentActivity() {
 
     private fun take(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        // From browsers that do not hand it over themselves.
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { Member.take(it) }
         // Any app can send one, also with something in it that cannot be read.
         if (intent.scheme == "reminder" || intent.scheme == "message") maybe { intent.getStringExtra("room") }?.let { Reminders.opened = it }
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { Invite.code(it) }?.let { opened = it }
-        // From browsers that do not hand it over themselves.
-        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { Member.take(it) }
     }
-
-    /** One of Tachyon's pages, in the browser that the person uses otherwise. It ends with a link of ours. */
-    fun openMemberPage(page: Uri) = AuthTabIntent.Builder().build().launch(memberPage, page, "musubi")
 
     suspend fun ask(name: String): Boolean = aboutPermission.ask { permission.launch(name) }
 
@@ -140,6 +137,9 @@ class MainActivity : ComponentActivity() {
         @Suppress("DEPRECATION") val intent = guard.createConfirmDeviceCredentialIntent(getString(R.string.app_name), reason) ?: return true
         return aboutOwner.ask { owner.launch(intent) }
     }
+
+    /** One of Tachyon's pages, in the browser that the person uses otherwise. It ends with a link of ours. */
+    fun openMemberPage(page: Uri) = AuthTabIntent.Builder().build().launch(memberPage, page, "musubi")
 
     companion object {
         var current: MainActivity? = null
@@ -165,9 +165,9 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
     }
     CompositionLocalProvider(LocalStore provides store, LocalNav provides nav) {
         LaunchedEffect(MainActivity.opened) { MainActivity.opened?.let { store.openedInvite = it; MainActivity.opened = null } }
-        LaunchedEffect(Member.closed) { if (Member.closed > 0 && store.token != null) store.recheckMember() }
         // Whoever comes next begins at the start.
         LaunchedEffect(store.token == null || store.waiting) { if (store.token == null || store.waiting) nav.home() }
+        LaunchedEffect(Member.closed) { if (Member.closed > 0 && store.token != null) store.recheckMember() }
         if (store.token == null) SignInScreen() else if (store.waiting) WaitingScreen() else Main(store, nav)
         IntruderWarning()
         ErrorDialog(store.error) { store.error = null }
