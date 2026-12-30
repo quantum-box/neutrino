@@ -3021,3 +3021,33 @@ fn a_call_rings_and_the_chat_remembers_how_it_ended() {
     assert!(pad.sync().is_none());
     assert_eq!(pad.room(&room)["last"]["call"]["secs"], 65);
 }
+
+/// Whichever server it is: what a phone says about a call reaches the phones of the other one, and only those.
+#[test]
+fn what_is_said_about_a_call_arrives_live() {
+    use tungstenite::{Message, client::IntoClientRequest, stream::MaybeTlsStream};
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let mut lines = [&hana, &taro].map(|p| {
+        let mut request = format!("{}/v1/ws", p.a.http.base.replacen("http", "ws", 1)).into_client_request().unwrap();
+        request.headers_mut().insert("authorization", format!("Bearer {}", p.a.http.token).parse().unwrap());
+        let (mut line, _) = tungstenite::connect(request).unwrap();
+        // It begins with a word from the server, and from then on hears everything.
+        line.read().unwrap();
+        let MaybeTlsStream::Plain(tcp) = line.get_ref() else { unreachable!() };
+        tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        line
+    });
+    let call = "0123456789abcdef0123456789abcdef";
+    w.ok(&hana.a.http.token, "POST", &format!("/v1/mls/rooms/{room}/signals"), json!({ "call": call, "bytes": "c2VhbGVk" }));
+    let [at_hana, at_taro] = lines.each_mut().map(|line| {
+        std::iter::from_fn(|| line.read().ok()).filter_map(|m| match m {
+            Message::Text(t) => serde_json::from_str::<Value>(&t).ok(),
+            _ => None,
+        }).find(|e| e["type"] == "signal")
+    });
+    assert_eq!(at_taro, Some(json!({ "type": "signal", "room_id": room, "call": call, "bytes": "c2VhbGVk" })));
+    assert_eq!(at_hana, None, "it knows what it said");
+    assert!(w.ok(&hana.a.http.token, "GET", "/v1/calls/servers", Value::Null).to_string().contains("stun:"));
+}
