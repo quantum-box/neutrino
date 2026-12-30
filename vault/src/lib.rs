@@ -2,6 +2,7 @@
 //! the last known home screen. One encrypted file, and every step is saved whole or not at all.
 
 pub mod audit;
+pub mod calls;
 pub mod cards;
 pub mod desk;
 pub mod ffi;
@@ -15,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use calls::CALL;
 use cards::Card;
 use photos::{PHOTO, Photo};
 
@@ -179,11 +181,11 @@ impl Vault {
         Ok(Self(db))
     }
 
-    /// The message, photo, poll or plan at this place, if it is one from somebody else.
+    /// The message, photo, call, poll or plan at this place, if it is one from somebody else.
     fn ringing(&self, room: &str, n: i64, me: &str) -> Result<Option<Value>> {
         at_one_moment(&self.0, || {
             let line = self.newest(room, 1, "'gap'", "", false, &cards::all(&self.0, room)?, Some(n));
-            Ok(line?.pop().filter(|m| ["", PHOTO, cards::POLL, cards::PLAN].contains(&m["kind"].as_str().unwrap_or("?")) && m["sender_id"] != me))
+            Ok(line?.pop().filter(|m| ["", PHOTO, CALL, cards::POLL, cards::PLAN].contains(&m["kind"].as_str().unwrap_or("?")) && m["sender_id"] != me))
         })
     }
 
@@ -255,7 +257,7 @@ impl Vault {
     pub fn page(&self, room: &str, limit: i64) -> Result<(Vec<Value>, bool)> {
         let mut found = at_one_moment(&self.0, || {
             let cards = cards::all(&self.0, room)?;
-            self.newest(room, limit.saturating_add(1), "'title_again', 'vote', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done'", "", true, &cards, None)
+            self.newest(room, limit.saturating_add(1), "'title_again', 'vote', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'call_end'", "", true, &cards, None)
         })?;
         let more = found.len() as i64 > limit;
         found.truncate(limit as usize);
@@ -266,7 +268,7 @@ impl Vault {
     /// What the list of chats shows: the last thing that somebody said or did.
     /// `me`: my own goodbye says nothing any more once I am back.
     pub fn last(&self, room: &str, me: &str) -> Result<Option<Value>> {
-        let without = "'title_again', 'vote', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'answer', 'shown', 'card_again', 'people', 'added', 'gap'";
+        let without = "'title_again', 'vote', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'answer', 'shown', 'card_again', 'people', 'added', 'gap', 'call_end'";
         at_one_moment(&self.0, || Ok(self.newest(room, 1, without, me, false, &cards::all(&self.0, room)?, None)?.pop()))
     }
 
@@ -306,7 +308,7 @@ impl Vault {
     }
 
     pub fn unread(&self, room: &str, me: &str, read: i64) -> Result<i64> {
-        Ok(self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq > ? AND kind IN ('', 'photo', 'poll', 'plan') AND sender <> ?", params![room, read, me], |r| r.get(0))?)
+        Ok(self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq > ? AND kind IN ('', 'photo', 'call', 'poll', 'plan') AND sender <> ?", params![room, read, me], |r| r.get(0))?)
     }
 
     /// `losses`: something without a line of its own gets one, `lost`, if messages are missing before it.
@@ -332,16 +334,18 @@ impl Vault {
                 let (kind, text) = if hidden { ("lost".into(), String::new()) } else { (kind, text) };
                 // Its key is no text for anybody to copy, report or show to the AI.
                 let photo = if kind == PHOTO { Photo::read(&text) } else { None };
+                let call = if kind == CALL { self.call_line(room, seq, &sender, &text)? } else { None };
                 let (kind, text) = match (kind.as_str(), &photo) {
                     (PHOTO, None) => ("unknown".into(), String::new()),
-                    (PHOTO, _) => (kind, String::new()),
+                    (CALL, _) if call.is_none() => ("unknown".into(), String::new()),
+                    (PHOTO | CALL, _) => (kind, String::new()),
                     _ => (kind, text),
                 };
                 let hole = if kind == "gap" { resend::hole_at(&self.0, room, seq)? } else { None };
                 let again: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM wanted WHERE room = ? AND seq = ? AND state = 1)", params![room, seq], |r| r.get(0))?;
                 Ok(json!({
                     "hole": hole, "again": again, "seq": seq, "room_id": room, "sender_id": whole(sender)?, "client_id": whole(id)?, "body": whole(text)?,
-                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo,
+                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo, "call": call,
                 }))
             })
             .collect()

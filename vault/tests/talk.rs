@@ -2977,3 +2977,47 @@ fn nobody_waits_for_whoever_is_not_there_any_more() {
     // What nobody would have seen leaves no gap.
     assert_eq!((read(900), read(901)), (Some(0), Some(1)));
 }
+
+/// The call itself needs two phones: see calls.rs. Here is what stays of it in the chat.
+#[test]
+fn a_call_rings_and_the_chat_remembers_how_it_ended() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let with = hana.direct.get(&room).cloned();
+    hana.write(&room, "0", "電話していい？").unwrap();
+    let call = "0123456789abcdef0123456789abcdef";
+    let invite = json!({ "call": call, "key": "ab".repeat(32), "from": call, "video": true }).to_string();
+    hana.talk().now_or_never("1", &room, with.as_deref(), "call", &invite, &[]).unwrap();
+    assert!(hana.talk().now_or_never("2", &room, with.as_deref(), "call", "{}", &[]).is_err());
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    let open = taro.room(&room)["call"].clone();
+    assert_eq!((&open["text"], &open["room"], &open["sender"]), (&json!(invite), &json!(room), &json!(hana.a.id)));
+    assert_eq!(hana.room(&room)["call"], Value::Null, "nobody's own phones ring");
+    assert_eq!(taro.room(&room)["unread"], 2);
+    let last = taro.room(&room)["last"].clone();
+    assert_eq!((&last["kind"], &last["call"]), (&json!("call"), &json!({ "video": true, "how": null, "secs": 0 })));
+    assert!(!last.to_string().contains("abab"), "the key is no text for anybody");
+
+    // Taro cannot say for her how it ended.
+    let end = json!({ "call": call, "how": "answered", "secs": 65 }).to_string();
+    let back = taro.direct.get(&room).cloned();
+    taro.talk().now_or_never("3", &room, back.as_deref(), "call_end", &json!({ "call": call, "how": "missed", "secs": 0 }).to_string(), &[]).unwrap();
+    assert!(!taro.room(&room)["call"].is_null());
+    hana.talk().now_or_never("4", &room, with.as_deref(), "call_end", &end, &[]).unwrap();
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    for p in [&mut hana, &mut taro] {
+        assert_eq!(p.screen(&room).into_iter().filter(|t| t != "[added]" && t != "[people]").collect::<Vec<_>>(), ["電話していい？", "[call]"]);
+        let view = p.room(&room);
+        assert_eq!((&view["last"]["call"], &view["call"]), (&json!({ "video": true, "how": "answered", "secs": 65 }), &Value::Null));
+    }
+    assert_eq!(taro.room(&room)["unread"], 2, "that it is over is no news");
+
+    // Another device of hers has it from the history.
+    let mut pad = another(&w, &hana, "pad", None, &[]);
+    relist(&w, &mut hana);
+    pad.sync();
+    hana.sync();
+    assert!(pad.sync().is_none());
+    assert_eq!(pad.room(&room)["last"]["call"]["secs"], 65);
+}

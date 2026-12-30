@@ -3,6 +3,7 @@ mod api;
 mod signer;
 mod assist;
 mod bots;
+mod calls;
 mod clock;
 pub mod db;
 mod hub;
@@ -26,6 +27,7 @@ use db::{Conn, Db};
 
 pub use accounts::{phone, Sms, TrialPhone, DELETE_WAIT, RESTART_WAIT};
 pub use api::app;
+pub use calls::Calls;
 pub use signer::{Signer, Who};
 pub use files::Files;
 pub use push::{Apns, Fcm, Push, Sent, Service, Way};
@@ -42,6 +44,7 @@ pub struct Inner {
     pub signers: Vec<Signer>,
     pub push: Push,
     pub files: Files,
+    pub calls: Calls,
     /// ID searches per person in the current minute, against trying many IDs.
     pub searches: Mutex<HashMap<String, (i64, u32)>>,
     /// The same for proofs from the public record of keys, and how many are made at once.
@@ -88,6 +91,7 @@ impl State {
             signers,
             push,
             files: Files::Off,
+            calls: Calls::new(clock::setting),
             searches: Mutex::default(),
             ledger_asks: Mutex::default(),
             ledger_waiting: Mutex::default(),
@@ -100,6 +104,12 @@ impl State {
     /// Where photos are kept. Right after `open`, before anything else holds on to this.
     pub fn with_files(mut self, files: Files) -> Self {
         Arc::get_mut(&mut self.0).expect("nobody else has it yet").files = files;
+        self
+    }
+
+    /// The same for how calls find their way. Only tests need another one than the settings say.
+    pub fn with_calls(mut self, calls: Calls) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").calls = calls;
         self
     }
 
