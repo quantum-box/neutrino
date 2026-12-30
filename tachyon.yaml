@@ -1,54 +1,56 @@
 # Where the server runs: Tachyon Cloud Apps, on Cloudflare Workers. See README.md.
 # It stays at the root: next to server/wrangler.toml, which is for this computer, it would be refused.
 apiVersion: apps.tachy.one/v1alpha
-kind: CloudApp
+kind: CloudApps
 metadata:
   name: neutrino
 spec:
-  repository:
-    url: https://github.com/quantum-box/neutrino
-    owner: quantum-box
-    name: neutrino
-    defaultBranch: main
-  rootDirectory: "."
-  framework: worker
-  deploymentTarget: cloudflare_workers
-  # A preview would be a server of its own, with nobody in it.
-  pullRequestPreview: false
-  worker:
-    generateConfig: true
-    main: server/build/index.js
-    compatibilityDate: "2026-12-01"
-    durableObjects:
-      - binding: SERVER
-        className: Server
-    # Only ever add to these: they are what holds the data.
-    migrations:
-      - tag: v1
-        newSqliteClasses: [Server]
-    observability:
-      enabled: true
-      # What the server itself writes is enough. Addresses and paths of every request are not kept.
-      invocationLogs: false
-  # Photos, which the phones have sealed.
-  r2Buckets:
-    - binding: FILES
-      bucketName: files
-      managed: true
-  readinessProof:
-    path: /health
-    expectedBody: ok
-  watchPaths:
-    - server/**
-    - keys/**
-    - tachyon.yaml
-  build:
-    runnerBackend: kubernetes_kata
-    nodeVersion: "24.22.1"
-    installCommand: >-
-      export RUSTUP_TOOLCHAIN=1.100.1 &&
-      rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown &&
-      cargo install worker-build@=0.10.0 --locked --root /tmp/tachyon-build-bin
-    command: >-
-      cd server &&
-      RUSTUP_TOOLCHAIN=1.100.1 PATH="/tmp/tachyon-build-bin/bin:$PATH" worker-build --release
+  apps:
+    - name: neutrino
+      repository:
+        url: https://github.com/quantum-box/neutrino
+        owner: quantum-box
+        name: neutrino
+        defaultBranch: main
+      rootDirectory: "."
+      framework: worker
+      deploymentTarget: cloudflare_workers
+      # A preview would be a server of its own, with nobody in it.
+      pullRequestPreview: false
+      worker:
+        generateConfig: true
+        main: server/build/index.js
+        compatibilityDate: "2026-12-01"
+        durableObjects:
+          - binding: SERVER
+            className: Server
+        # Only ever add to these: they are what holds the data.
+        migrations:
+          - tag: v1
+            newSqliteClasses: [Server]
+        observability:
+          enabled: true
+          # What the server itself writes is enough. Addresses and paths of every request are not kept.
+          invocationLogs: false
+      # Photos, which the phones have sealed.
+      r2Buckets:
+        - binding: FILES
+          bucketName: files
+          managed: true
+      readinessProof:
+        path: /health
+        expectedBody: ok
+      watchPaths:
+        - server/**
+        - keys/**
+        - tachyon.yaml
+      build:
+        runnerBackend: kubernetes_kata
+        nodeVersion: "24.22.1"
+        installCommand: >-
+          export RUSTUP_TOOLCHAIN=1.100.1 &&
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown &&
+          cargo install worker-build@=0.10.0 --locked --root /tmp/tachyon-build-bin
+        command: >-
+          cd server &&
+          RUSTUP_TOOLCHAIN=1.100.1 PATH="/tmp/tachyon-build-bin/bin:$PATH" worker-build --release
