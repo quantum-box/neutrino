@@ -47,29 +47,30 @@ struct WithCalls: ViewModifier {
     private let calls = Calls.shared
 
     func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if let now = calls.now, calls.isSmall {
-                    Button { calls.isSmall = false } label: {
-                        HStack {
-                            Image(systemName: "phone.fill")
-                            Text("\(store.callName(now.room))　\(now.state)").monospacedDigit().lineLimit(1)
-                            Spacer()
-                            Text("戻る")
-                        }
-                        .foregroundStyle(.white).padding(.horizontal, 16).frame(minHeight: 44).contentShape(.rect)
+        // Not as an inset: that would cover the buttons at the top.
+        VStack(spacing: 0) {
+            if let now = calls.now, calls.isSmall {
+                Button { calls.isSmall = false } label: {
+                    HStack {
+                        Image(systemName: "phone.fill")
+                        Text("\(store.callName(now.room))　\(now.state)").monospacedDigit().lineLimit(1)
+                        Spacer()
+                        Text("戻る")
                     }
-                    .buttonStyle(.plain).background(Color(red: 0.12, green: 0.49, blue: 0.24))
-                    .accessibilityHint("通話の画面に戻る")
+                    .foregroundStyle(.white).padding(.horizontal, 16).frame(minHeight: 44).contentShape(.rect)
                 }
+                .buttonStyle(.plain).background(Color(red: 0.12, green: 0.49, blue: 0.24))
+                .accessibilityHint("通話の画面に戻る")
             }
-            #if os(iOS)
-            .onChange(of: phase, initial: true) { calls.isVisible = phase != .background }
-            #else
-            .onChange(of: calls.isShown) { _, shown in
-                if shown { openWindow(id: "call"); NSApplication.shared.requestUserAttention(.criticalRequest) } else { dismissWindow(id: "call") }
-            }
-            #endif
+            content
+        }
+        #if os(iOS)
+        .onChange(of: phase, initial: true) { calls.isVisible = phase != .background }
+        #else
+        .onChange(of: calls.isShown) { _, shown in
+            if shown { openWindow(id: "call"); NSApplication.shared.requestUserAttention(.criticalRequest) } else { dismissWindow(id: "call") }
+        }
+        #endif
     }
 }
 
@@ -139,7 +140,7 @@ struct CallView: View {
             Text(now.state).monospacedDigit().opacity(0.85)
             if now.phase == .talking, now.theirMute { Text("相手はマイクを切っています").font(.callout).opacity(0.85) }
             Spacer()
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
                 if now.phase == .ringing {
                     button("出ない", "phone.down.fill", .red) { calls.hang() }
                     Spacer().frame(maxWidth: 80)
@@ -157,7 +158,7 @@ struct CallView: View {
                 }
             }
         }
-        .multilineTextAlignment(.center).padding(.horizontal, 12).padding(.bottom, 24).padding(.top, 12)
+        .multilineTextAlignment(.center).padding(.horizontal, 12).padding(.bottom, 24).padding(.top, 12).frame(maxWidth: .infinity)
         .overlay(alignment: .topTrailing) {
             if let mine {
                 CallPicture(track: mine, fills: true, isMirrored: calls.link?.isFront == true).id(ObjectIdentifier(mine))
@@ -181,7 +182,7 @@ struct CallView: View {
                     .frame(width: 60, height: 60).background(color ?? (isOn ? .white : .white.opacity(0.22)), in: .circle)
                 Text(name).font(.caption).lineLimit(2)
             }
-            .frame(width: 66)
+            .frame(maxWidth: 66)
         }
         .buttonStyle(.plain).dynamicTypeSize(...DynamicTypeSize.xLarge)
     }

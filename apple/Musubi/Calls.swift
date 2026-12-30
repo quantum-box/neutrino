@@ -154,7 +154,7 @@ final class Calls {
     private func askServers() {
         struct Answer: Decodable, Sendable { let servers: [Server] }
         let token = store?.token
-        servers = Task { (try? await API.call("/v1/calls/servers", token: token, as: Answer.self))?.servers ?? [] }
+        servers = Task { (try? await API.call("GET", "/v1/calls/servers", token: token, as: Answer.self))?.servers ?? [] }
     }
 
     private func perform(_ act: Act) {

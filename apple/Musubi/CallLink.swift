@@ -139,7 +139,7 @@ final class CallLink {
     }
 
     func add(_ candidate: String, _ mid: String?, _ line: Int32) {
-        steps.yield { [self] in link?.add(RTCIceCandidate(sdp: candidate, sdpMLineIndex: line, sdpMid: mid)) { @Sendable _ in } }
+        steps.yield { [self] in try? await link?.add(RTCIceCandidate(sdp: candidate, sdpMLineIndex: line, sdpMid: mid)) }
     }
 
     func close() {
