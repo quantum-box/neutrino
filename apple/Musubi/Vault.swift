@@ -171,6 +171,9 @@ final class Vault: Sendable {
         return output.jpeg
     }
 
+    /// Something happened about a call. The answer is what to do, and what to show.
+    static func call<Answer: Decodable>(_ event: some Encodable) throws -> Answer { try call("", "call", ["event": event]) }
+
     /// The encrypted chats in this file.
     func talk(token: String?, person: String, device: String) async throws -> Talk {
         guard let lock = try Keychain.lock(for: account) else { throw KeyError(word: "vault") }

@@ -108,6 +108,7 @@ struct ChatView: View {
                     }
                 }
             } else if room.kind == "direct" {
+                ToolbarItemGroup(placement: .primaryAction) { CallButtons(room: room) }
                 ToolbarItem(placement: .primaryAction) {
                     Menu("その他", systemImage: "ellipsis") {
                         #if os(iOS)
@@ -230,6 +231,8 @@ struct ChatView: View {
             AnswerView(answer: answer, request: request(of: message, answer), isSettled: messages.contains { $0.answer?.to == answer.to && $0.answer?.wantsChat == false }, open: open)
         } else if let photo = message.photo {
             PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }
+        } else if let call = message.call {
+            CallBubble(message: message, call: call, room: room, mine: mine)
         } else {
             bubble(message, mine: mine)
         }

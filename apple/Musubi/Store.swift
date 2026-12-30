@@ -296,6 +296,7 @@ final class Store {
     /// Takes this device off my list, then forgets everything on it. If my list is in doubt, it
     /// can only end the sign-in.
     func signOut() async throws {
+        Calls.shared.hang()
         guard let account else { return }
         if Keychain.start(for: account) != nil {
             // My new beginning may have taken effect unnoticed. Then its code must be shown first.
@@ -368,6 +369,7 @@ final class Store {
     }
 
     private func close() {
+        Calls.shared.reset()
         saving?.cancel()
         retrying?.cancel()
         looking.task?.cancel()
@@ -1361,6 +1363,8 @@ final class Store {
         for room in Set(messages.keys).union(openRoom.map { [$0] } ?? []) { show(room) }
         arrange()
         Reminders.set(plans, tasks)
+        // Where I want no notice, nothing rings either.
+        Calls.shared.look(rooms.filter { $0.kind == "direct" && $0.muted != true && stop(in: $0) == nil }.compactMap { chats[$0.id]?.call }, self)
         saveSoon()
         if let openRoom { Task { await markRead(openRoom) } }
     }
@@ -1400,6 +1404,7 @@ final class Store {
                 try? await Task.sleep(for: .seconds(seconds))
                 if typing[roomId]?.until == until { typing[roomId] = nil }
             }
+        case .signal(let call, let bytes): Calls.shared.heard(call, bytes)
         case .refresh:
             Task {
                 do { try await refresh() } catch is CancellationError { return } catch {
@@ -1688,12 +1693,18 @@ final class Store {
 
     /// An error means that it has not gone out and will not either, or that this is not known yet.
     private func post(_ kind: String, _ what: some Encodable, in room: String, tries: [String] = [UUID().uuidString]) async throws {
-        try trust(room)
-        guard online, let talk, let vault else { throw APIError(status: 0, text: "接続中です。少し待ってから、もう一度お試しください。") }
         // The same words for the same thing, to recognise it when it is tried again.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let text = String(decoding: try encoder.encode(what), as: UTF8.self)
+        try await post(kind, text: String(decoding: try encoder.encode(what), as: UTF8.self), in: room, tries: tries)
+    }
+
+    /// That a call begins, or how it ended. The same `id` again is the same message.
+    func sayCall(_ kind: String, _ id: String, _ text: String, in room: String) async throws { try await post(kind, text: text, in: room, tries: [id]) }
+
+    private func post(_ kind: String, text: String, in room: String, tries: [String]) async throws {
+        try trust(room)
+        guard online, let talk, let vault else { throw APIError(status: 0, text: "接続中です。少し待ってから、もう一度お試しください。") }
         try await talk.send(tries[tries.count - 1], text, kind: kind, to: room, with: partners[room], tried: tries.dropLast(), desk: room == deskId)
         guard vault === self.vault else { return }
         if let mine { Task { _ = try? await talk.keep(mine: mine.list, box: people.box) } }
@@ -2048,6 +2059,7 @@ final class Store {
         switch message.kind {
         case "": return message.body
         case "photo": return "写真"
+        case "call": return message.call?.text(mine: message.senderId == me?.id) ?? "通話"
         case "shown":
             let count = (try? JSONDecoder().decode([String: Int].self, from: Data(message.body.utf8)))?["count"]
             return "\(who)が、このトークの会話\(count.map { "\($0)件" } ?? "")を AI に渡しました"
