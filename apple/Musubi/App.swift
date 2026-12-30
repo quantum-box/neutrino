@@ -30,6 +30,8 @@ struct MusubiApp: App {
                 }
                 .onOpenURL { url in
                     if let code = Invite.code(in: url.absoluteString) { store.openedInvite = code }
+                    // Only a device that is in use can add another one, or a bot.
+                    else if store.token != nil, !store.waiting { store.openedCode = OpenedCode(url) }
                 }
                 .environment(store)
             } else {

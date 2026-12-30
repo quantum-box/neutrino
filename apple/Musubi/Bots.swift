@@ -51,6 +51,8 @@ struct DeleteBot: ViewModifier {
 
 /// Reads the code on the bot's screen.
 struct AddBotView: View {
+    /// The code came with a link that opened the app.
+    private let fromLink: Bool
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -60,6 +62,11 @@ struct AddBotView: View {
     @State private var scanning = false
     @State private var problem: String?
     @State private var busy = false
+
+    init(opened: String? = nil) {
+        fromLink = opened != nil
+        _code = State(initialValue: opened)
+    }
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -85,7 +92,7 @@ struct AddBotView: View {
                 Section {
                     TextField("名前", text: $name).onSubmit(add)
                 } header: { Text("ボットの名前") } footer: {
-                    Text("コードを読み取りました。名前は、サーバーにも保存されます。")
+                    Text("コードを読み取りました。名前は、サーバーにも保存されます。\(fromLink ? "人から送られてきたリンクで開いたときは、追加しないでください。書いたことをその人に読まれます。" : "")")
                 }
                 Section {
                     Button("追加する", action: add).disabled(trimmed.isEmpty || busy)

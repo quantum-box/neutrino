@@ -2,8 +2,8 @@
 
 use axum::{
     extract::{Path, State as Ctx},
-    http::{header, StatusCode},
-    response::{Html, IntoResponse, Response},
+    http::StatusCode,
+    response::Response,
     Json,
 };
 use rand::{rngs::OsRng, RngCore};
@@ -164,20 +164,5 @@ pub async fn page(Ctx(state): Ctx<State>, Path(code): Path<String>) -> Result<Re
             "<p>期限が切れたか、取り消されています。新しいものを送ってもらってください。</p>".into(),
         ),
     };
-    let html = format!(
-        "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>{title}</title>\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\">\
-         <meta property=\"og:title\" content=\"{title}\"><style>\
-         :root{{color-scheme:light dark}}body{{margin:0;min-height:100dvh;display:grid;place-content:center;justify-items:center;\
-         gap:20px;padding:24px;box-sizing:border-box;text-align:center;font:17px/1.7 system-ui,sans-serif}}\
-         h1{{font-size:26px;line-height:1.4;margin:0;overflow-wrap:anywhere}}p{{margin:0;max-width:24em}}\
-         a{{background:#1769e0;color:#fff;text-decoration:none;font-weight:600;padding:13px 36px;border-radius:14px}}\
-         small{{max-width:26em;font-size:14px;opacity:.75}}</style></head><body><h1>{title}</h1>{body}</body></html>"
-    );
-    let headers = [
-        (header::CACHE_CONTROL, "no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"),
-    ];
-    Ok((status, headers, Html(html)).into_response())
+    Ok(crate::links::page(status, &title, &body))
 }
