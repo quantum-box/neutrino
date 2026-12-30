@@ -133,7 +133,8 @@ object Calls {
     suspend fun accept() {
         val ringing = now?.takeIf { it.phase == Phase.Ringing }
         if (ringing == null) { if (expected != null) wish = true; return }
-        if (!mayTalk(ringing.video)) return
+        // Somebody else may be calling by the time they have allowed it.
+        if (!mayTalk(ringing.video) || now?.call != ringing.call) return
         askServers()
         isSmall = false
         tell("accept")

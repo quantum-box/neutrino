@@ -3051,3 +3051,20 @@ fn what_is_said_about_a_call_arrives_live() {
     assert_eq!(at_hana, None, "it knows what it said");
     assert!(w.ok(&hana.a.http.token, "GET", "/v1/calls/servers", Value::Null).to_string().contains("stun:"));
 }
+
+/// Both tap before they have heard of the other's call. Each has to see the other's, whichever came last.
+#[test]
+fn when_both_call_at_once_each_sees_the_call_of_the_other() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    hana.write(&room, "0", "電話していい？").unwrap();
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    let invite = |c: &str| json!({ "call": c.repeat(32), "key": "ab".repeat(32), "from": c.repeat(32), "video": false }).to_string();
+    for (p, c) in [(&mut hana, "1"), (&mut taro, "2")] {
+        let with = p.direct.get(&room).cloned();
+        p.talk().now_or_never(c, &room, with.as_deref(), "call", &invite(c), &[]).unwrap();
+    }
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    assert_eq!((&hana.room(&room)["call"]["text"], &taro.room(&room)["call"]["text"]), (&json!(invite("2")), &json!(invite("1"))));
+}

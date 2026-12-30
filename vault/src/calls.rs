@@ -138,14 +138,15 @@ impl Vault {
         Ok(Some(json!({ "video": invite.video, "how": end.as_ref().map(|e| e.how), "secs": end.map_or(0, |e| e.secs) })))
     }
 
-    /// The newest call there, if somebody else has begun it and has not said that it is over.
+    /// The newest call that somebody else has begun there, if they have not said that it is over. One of
+    /// my own does not hide it: when both call at once, both have to see the other's.
     pub(crate) fn open_call(&self, room: &str, me: &str) -> Result<Option<Value>> {
         let found: Option<(i64, String, String, i64)> = self
             .0
-            .prepare_cached("SELECT seq, sender, text, at FROM opened WHERE room = ? AND kind = 'call' ORDER BY seq DESC LIMIT 1")?
-            .query_row([room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .prepare_cached("SELECT seq, sender, text, at FROM opened WHERE room = ? AND kind = 'call' AND sender != ? ORDER BY seq DESC LIMIT 1")?
+            .query_row([room, me], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .optional()?;
-        let Some((seq, sender, text, at)) = found.filter(|(_, sender, ..)| sender != me) else { return Ok(None) };
+        let Some((seq, sender, text, at)) = found else { return Ok(None) };
         let Some(invite) = Invite::read(&text) else { return Ok(None) };
         let is_over = self.end_of(room, seq, &sender, &invite.call)?.is_some();
         Ok((!is_over).then(|| json!({ "room": room, "sender": sender, "at": at, "text": text })))

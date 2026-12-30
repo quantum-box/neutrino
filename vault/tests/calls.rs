@@ -115,11 +115,11 @@ impl World {
 
     /// As `Vault::open_call` finds it.
     fn open(&self, who: usize) -> Vec<Value> {
-        let Some(at) = self.chat.iter().rposition(|(_, kind, ..)| *kind == "call") else { return vec![] };
+        let Some(at) = self.chat.iter().rposition(|(by, kind, ..)| *kind == "call" && self.owners[*by] != self.owners[who]) else { return vec![] };
         let (by, _, text, time) = &self.chat[at];
         let call = Invite::read(text).unwrap().call;
         let over = self.chat[at..].iter().any(|(b, kind, t, _)| b == by && *kind == "call_end" && t.contains(&call));
-        if self.owners[*by] == self.owners[who] || over { vec![] } else { vec![json!({ "room": ROOM, "sender": "x", "at": time, "text": text })] }
+        if over { vec![] } else { vec![json!({ "room": ROOM, "sender": "x", "at": time, "text": text })] }
     }
 
     fn wait(&mut self, ms: i64) {
