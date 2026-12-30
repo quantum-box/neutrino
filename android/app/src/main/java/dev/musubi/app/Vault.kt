@@ -122,8 +122,8 @@ class Vault private constructor(val account: String, lock: Lock) {
 
     fun keep(home: Home) { ask<_, Empty>("keep_home", mapOf("home" to plain.encodeToString(home))) }
 
-    @Serializable private class New(val id: String, val room: String, val body: String, val at: Long)
-    fun queue(item: Outgoing) { ask<_, Empty>("queue", New(item.id, item.roomId, item.body, item.createdAt)) }
+    @Serializable private class New(val id: String, val room: String, val body: String, val at: Long, val kind: String)
+    fun queue(item: Outgoing) { ask<_, Empty>("queue", New(item.id, item.roomId, item.body, item.createdAt, item.kind)) }
     fun hold(id: String) { ask<_, Empty>("hold", mapOf("id" to id)) }
     @Serializable private class Renew(val id: String, val new: String, val at: Long)
     /** To send it after all. The old id may still arrive, so it goes out under a new one. */

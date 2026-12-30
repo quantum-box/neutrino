@@ -34,14 +34,17 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     /// What the secretary said. My own device wrote it down.
     let answer: Answer?
     let photo: Photo?
+    /// Which one it is. This app may not have it yet.
+    let sticker: String?
     var id: String { "\(senderId):\(clientId)" }
     var date: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
     var isText: Bool { kind.isEmpty }
     /// Someone's contribution, not just something that happened.
-    var isSaid: Bool { isText || card != nil || answer != nil || photo != nil }
+    var isSaid: Bool { isText || card != nil || answer != nil || photo != nil || sticker != nil }
     /// What it says, in words alone.
     var words: String {
         if photo != nil { return "（写真）" }
+        if let sticker { return "（\(Sticker.words(sticker))）" }
         guard let card else { return body }
         return ([card.title] + card.options.map { "・\($0.text)" }).joined(separator: "\n")
     }
@@ -90,6 +93,7 @@ extension Message {
         card = try c.decodeIfPresent(Card.self, forKey: .card)
         answer = try c.decodeIfPresent(Answer.self, forKey: .answer)
         photo = try c.decodeIfPresent(Photo.self, forKey: .photo)
+        sticker = try c.decodeIfPresent(String.self, forKey: .sticker)
     }
 }
 
@@ -280,6 +284,9 @@ struct Outgoing: Codable, Identifiable, Hashable, Sendable {
     var createdAt: Int64
     /// Waits for me to decide, not for the network.
     var held = false
+    /// Empty for a text, or `sticker`.
+    var kind = ""
+    var sticker: String? { kind == Sticker.kind ? Sticker.id(in: body) : nil }
 
     /// "On my way" must not arrive hours later. After an hour I decide again.
     var isOld: Bool { Date.now.timeIntervalSince1970 * 1000 - Double(createdAt) > 3600 * 1000 }

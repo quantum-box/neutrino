@@ -26,7 +26,7 @@ enum What {
     Close,
     Page { room: String, limit: i64 },
     KeepHome { home: String },
-    Queue { id: String, room: String, body: String, at: i64 },
+    Queue { id: String, room: String, body: String, at: i64, #[serde(default)] kind: String },
     Hold { id: String },
     Renew { id: String, new: String, at: i64 },
     Outgoing,
@@ -79,7 +79,7 @@ fn answer(ask: Ask) -> Result<Value> {
             return Ok(json!({ "messages": messages, "more": more }));
         }
         What::KeepHome { home } => vault.keep_home(&home)?,
-        What::Queue { id, room, body, at } => vault.queue(&id, &room, &body, at)?,
+        What::Queue { id, room, body, at, kind } => vault.queue_as(&id, &room, &kind, &body, at)?,
         What::Hold { id } => vault.hold(&id)?,
         What::Renew { id, new, at } => vault.renew(&id, &new, at)?,
         What::Outgoing => {

@@ -63,7 +63,7 @@ targets:
     platform: iOS
     sources:
       - Notify
-      - { path: Musubi, includes: [API.swift, Keys.swift, Models.swift, Note.swift, Talk.swift, Vault.swift] }
+      - { path: Musubi, includes: [API.swift, Keys.swift, Models.swift, Note.swift, Stickers.swift, Talk.swift, Vault.swift] }
     info:
       path: Notify/Info.plist
       properties:
@@ -89,7 +89,7 @@ targets:
     sources:
       - NotifyTrial
       - { path: Notify, includes: [NotificationService.swift] }
-      - { path: Musubi, includes: [API.swift, Keys.swift, Models.swift, Note.swift, Talk.swift, Vault.swift] }
+      - { path: Musubi, includes: [API.swift, Keys.swift, Models.swift, Note.swift, Stickers.swift, Talk.swift, Vault.swift] }
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.quantumbox.neutrino.trial
       GENERATE_INFOPLIST_FILE: YES

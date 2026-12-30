@@ -1415,9 +1415,9 @@ final class Store {
     // MARK: Talking
 
     /// Kept on this device before anything else, so that it cannot get lost on the way.
-    func send(_ body: String, to roomId: String) {
+    func send(_ body: String, kind: String = "", to roomId: String) {
         if roomId == desk?.id, body.unicodeScalars.count > Self.mostAsked { return error = Self.tooLong.text }
-        let item = Outgoing(id: UUID().uuidString, roomId: roomId, body: body, createdAt: Date.now.ms)
+        let item = Outgoing(id: UUID().uuidString, roomId: roomId, body: body, createdAt: Date.now.ms, kind: kind)
         do {
             try openVault()
             guard let vault else { throw KeyError(word: "vault") }
@@ -1427,15 +1427,18 @@ final class Store {
             return self.error = error.localizedDescription
         }
         outgoing.append(item)
-        (savedDrafts[roomId], drafts[roomId]) = (nil, nil)
+        if kind.isEmpty { (savedDrafts[roomId], drafts[roomId]) = (nil, nil) }
         Task { await flush() }
         Task { if await Reminders.askOnce() { await registerPush() } }
     }
 
+    /// Whatever is being written stays there.
+    func send(_ sticker: Sticker, to roomId: String) { send(sticker.body, kind: Sticker.kind, to: roomId) }
+
     var hasUnsent: Bool { !outgoing.isEmpty || drafts.values.contains { !$0.isEmpty } }
 
     func retry(_ item: Outgoing) {
-        let new = Outgoing(id: UUID().uuidString, roomId: item.roomId, body: item.body, createdAt: Date.now.ms)
+        let new = Outgoing(id: UUID().uuidString, roomId: item.roomId, body: item.body, createdAt: Date.now.ms, kind: item.kind)
         guard let vault, let index = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
         do { try vault.renew(item.id, as: new.id, at: new.createdAt) } catch {
             checkVault()
@@ -1493,7 +1496,7 @@ final class Store {
             }
             do {
                 try trust(item.roomId)
-                try await talk.send(item.id, item.body, to: item.roomId, with: partners[item.roomId], desk: item.roomId == deskId)
+                try await talk.send(item.id, item.body, kind: item.kind, to: item.roomId, with: partners[item.roomId], desk: item.roomId == deskId)
                 guard vault === self.vault else { return }
                 waitingFor[item.roomId] = nil
                 if let other = partners[item.roomId] { try? people.choose([other]) }
@@ -2048,6 +2051,7 @@ final class Store {
         switch message.kind {
         case "": return message.body
         case "photo": return "写真"
+        case Sticker.kind: return message.sticker.map(Sticker.words) ?? "スタンプ"
         case "shown":
             let count = (try? JSONDecoder().decode([String: Int].self, from: Data(message.body.utf8)))?["count"]
             return "\(who)が、このトークの会話\(count.map { "\($0)件" } ?? "")を AI に渡しました"

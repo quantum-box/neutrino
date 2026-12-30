@@ -123,10 +123,10 @@ pub const TITLE_AGAIN: &str = "title_again";
 /// The sender leaves. The others remove them as soon as they hear of it, and before anything else is sealed.
 pub const LEAVE: &str = "leave";
 /// What others may send. Anything else comes from a newer app and is kept as `unknown`.
-/// Photos, polls and plans mean nothing to this part. See `vault::photos` and `vault::cards`.
+/// Photos, stickers, polls and plans mean nothing to this part. See `vault::photos`, `vault::stickers` and `vault::cards`.
 /// `ask_again` and `again` are how devices ask for what they missed, see `vault::resend`, and the
 /// last three are about the AI, see `vault::desk`.
-const KINDS: [&str; 16] = ["", TITLE, TITLE_AGAIN, LEAVE, "photo", "poll", "plan", "vote", "plan_set", "card_cancel", "card_again", "ask_again", "again", "answer", "task_done", "shown"];
+const KINDS: [&str; 17] = ["", TITLE, TITLE_AGAIN, LEAVE, "photo", "sticker", "poll", "plan", "vote", "plan_set", "card_cancel", "card_again", "ask_again", "again", "answer", "task_done", "shown"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -257,8 +257,8 @@ CREATE TABLE IF NOT EXISTS pins(one INTEGER PRIMARY KEY CHECK (one = 1), people 
 CREATE TABLE IF NOT EXISTS heard(account TEXT, device BLOB, head TEXT NOT NULL, PRIMARY KEY(account, device));
 ";
 
-/// The kinds that count as unread and make a phone ring: a message, a photo, a new poll and a new plan.
-const RINGS: [&str; 4] = ["", "photo", "poll", "plan"];
+/// The kinds that count as unread and make a phone ring: a message, a photo, a sticker, a new poll and a new plan.
+const RINGS: [&str; 5] = ["", "photo", "sticker", "poll", "plan"];
 
 /// Called at named points. True stands for being killed there.
 pub type Hook = Box<dyn FnMut(&str) -> bool + Send>;

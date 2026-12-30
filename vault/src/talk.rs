@@ -1,7 +1,7 @@
 //! Encrypted chats for the app. Every call may ask the server and wait for it, so the app makes
 //! them one after another on a thread of its own. Reading messages needs none of this: see `Vault::page`.
 
-use crate::{Error, Result, Vault, cards, desk, history, photos};
+use crate::{Error, Result, Vault, cards, desk, history, photos, stickers};
 use e2ee::{Error as Trouble, server::Service, device::{Device, TITLE, new_id}, remote::{GetOnly, Remote, Wire}};
 use keys::{DeviceList, Key, hex};
 use rusqlite::OpenFlags;
@@ -357,7 +357,7 @@ impl<W: Wire> Talk<W> {
 
     /// Safe to repeat with the same id. An error means that it has not left, or that nobody can tell.
     pub fn send(&mut self, id: &str, room: &str, with: Option<&str>, kind: &str, text: &str) -> Result<()> {
-        if !cards::is_valid(kind, text) || !desk::is_valid(kind, text) || !photos::is_valid(kind, text) {
+        if !cards::is_valid(kind, text) || !desk::is_valid(kind, text) || !photos::is_valid(kind, text) || !stickers::is_valid(kind, text) {
             return Err(Trouble::NotAllowed("nobody could read this").into());
         }
         if kind == TITLE && self.desk.as_deref() == Some(room) {
@@ -595,7 +595,7 @@ enum What {
     Glance { key: String, known: Vec<String>, room: String, n: i64, seconds: u64 },
     Sync { friends: Vec<String>, mine: String, direct: HashMap<String, String>, now: i64, pins: HashMap<String, String>, #[serde(default)] sure: HashMap<String, i64>, reads: HashMap<String, i64>, #[serde(default, rename = "box")] code: Option<String>, #[serde(default)] desk: Option<String>, #[serde(default)] names: HashMap<String, String> },
     Overview { reads: HashMap<String, i64> },
-    /// `kind` is empty for a message, or `title`, or one of those in `cards`.
+    /// `kind` is empty for a message, or `title`, `photo`, `sticker`, or one of those in `cards`.
     Send { id: String, room: String, with: Option<String>, kind: String, text: String, #[serde(default)] tried: Vec<String>, #[serde(default)] desk: bool },
     Hold { id: String },
     Create { room: String, title: String, people: Vec<String> },
@@ -679,7 +679,8 @@ fn act(talk: &mut Talk<AppWire>, what: What) -> Result<Value> {
         What::LedgerRead { ids } => talk.vault.ledger_read(&ids)?,
         What::Hold { id } => return Ok(json!({ "held": talk.hold(&id)? })),
         What::Send { ref room, desk: true, .. } if talk.check_desk(room).is_err() => talk.check_desk(room)?,
-        What::Send { id, room, with, kind, text, tried, .. } if !kind.is_empty() => talk.now_or_never(&id, &room, with.as_deref(), &kind, &text, &tried)?,
+        // A sticker waits in the queue like a text, so it may go out later.
+        What::Send { id, room, with, kind, text, tried, .. } if !["", stickers::STICKER].contains(&kind.as_str()) => talk.now_or_never(&id, &room, with.as_deref(), &kind, &text, &tried)?,
         What::Send { id, room, with, kind, text, .. } => talk.send(&id, &room, with.as_deref(), &kind, &text)?,
         What::Create { room, title, people } => talk.create(&room, &title, &people)?,
         What::Change { room, add, remove } => talk.change(&room, &add, &remove)?,

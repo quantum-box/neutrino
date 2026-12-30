@@ -138,8 +138,8 @@ final class Vault: Sendable {
     }
 
     func queue(_ item: Outgoing) throws {
-        struct Input: Encodable { let id: String, room: String, body: String, at: Int64 }
-        let _: Empty = try ask("queue", Input(id: item.id, room: item.roomId, body: item.body, at: item.createdAt))
+        struct Input: Encodable { let id: String, room: String, body: String, at: Int64, kind: String }
+        let _: Empty = try ask("queue", Input(id: item.id, room: item.roomId, body: item.body, at: item.createdAt, kind: item.kind))
     }
     func hold(_ id: String) throws { let _: Empty = try ask("hold", ["id": id]) }
     /// To send it after all. The old id may still arrive, so it goes out under a new one.
