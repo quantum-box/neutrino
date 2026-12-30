@@ -2,7 +2,7 @@
 //! Object that holds all the data and all live connections, so everything still happens in one
 //! place and in one order. The operators' pages are not served here: they must not be on the
 //! address that the apps use.
-use std::{cell::RefCell, net::{IpAddr, Ipv6Addr}, time::Duration};
+use std::{cell::RefCell, collections::HashMap, net::{IpAddr, Ipv6Addr}, time::Duration};
 
 use tokio::sync::OnceCell;
 use tower_service::Service;
@@ -54,7 +54,7 @@ fn write_log(env: &Env) {
     let _ = tracing_subscriber::fmt().without_time().with_ansi(false).with_max_level(level).with_writer(ToConsole).try_init();
 }
 
-// ---- in front ----
+// ---- who asks too often ----
 
 /// Where strangers can ask for something. The rest is for those who are signed in.
 const OPEN: [&str; 11] = [
@@ -73,15 +73,51 @@ fn source(address: &str) -> String {
     }
 }
 
-/// Counted before the object is woken, by the place of Cloudflare that the request comes in at.
-/// Many phones share one address, so the numbers are far above what a household needs.
-async fn is_too_many(request: &Request, env: &Env) -> Result<bool> {
-    // Set by Cloudflare itself, whatever was sent.
-    let from = source(&request.headers().get("cf-connecting-ip")?.unwrap_or_default());
-    if OPEN.contains(&request.path().as_str()) && !env.rate_limiter("STRANGERS")?.limit(from.clone()).await?.success {
-        return Ok(true);
+/// Where a request comes from. Tachyon Cloud Apps puts a Worker of its own in front, so that
+/// `cf-connecting-ip` is the address of that one. It then says the real one in a header, and proves
+/// with a secret that nobody else wrote it.
+fn address(request: &Request) -> Result<String> {
+    let headers = request.headers();
+    if let (Some(token), Some(given)) = (setting("TXCLOUD_ORIGIN_TOKEN"), headers.get("x-txcloud-origin-token")?) {
+        if !token.is_empty() && token == given {
+            if let Some(address) = headers.get("x-txcloud-client-ip")? {
+                return Ok(address);
+            }
+        }
     }
-    Ok(!env.rate_limiter("EVERYBODY")?.limit(from).await?.success)
+    // Set by Cloudflare itself, whatever was sent.
+    Ok(headers.get("cf-connecting-ip")?.unwrap_or_default())
+}
+
+/// How many requests came from each source in this minute, to `OPEN` and in all. Many phones share
+/// one address, so the numbers are far above what a household needs. Much stricter ones for each
+/// phone number, person and question are in the server itself.
+#[derive(Default)]
+struct Counts {
+    minute: u64,
+    seen: HashMap<String, (u32, u32)>,
+}
+
+impl Counts {
+    fn is_too_many(&mut self, minute: u64, source: String, open: bool, strangers: u32, everybody: u32) -> bool {
+        if self.minute != minute {
+            *self = Self { minute, seen: HashMap::new() };
+        }
+        let (at_open, all) = self.seen.entry(source).or_default();
+        if open {
+            *at_open = at_open.saturating_add(1);
+            // Refused there, it does not use up what the signed-in at the same address have.
+            if *at_open > strangers {
+                return true;
+            }
+        }
+        *all = all.saturating_add(1);
+        *all > everybody
+    }
+}
+
+fn most(name: &str, usual: u32) -> u32 {
+    setting(name).and_then(|v| v.parse().ok()).unwrap_or(usual)
 }
 
 fn error(status: u16, text: &str) -> Result<Response> {
@@ -91,9 +127,6 @@ fn error(status: u16, text: &str) -> Result<Response> {
 #[event(fetch)]
 async fn fetch(request: Request, env: Env, _: Context) -> Result<Response> {
     write_log(&env);
-    if is_too_many(&request, &env).await? {
-        return error(429, "短い時間に操作が続いています。1分ほど待ってからお試しください");
-    }
     let server = env.durable_object("SERVER")?.get_by_name_with_location_hint("server", "apac")?;
     match server.fetch_with_request(request).await {
         Ok(response) => Ok(response),
@@ -113,6 +146,7 @@ const LOOK: Duration = Duration::from_secs(10 * 60);
 pub struct Server {
     object: worker::State,
     state: OnceCell<State>,
+    counts: RefCell<Counts>,
 }
 
 impl Server {
@@ -165,10 +199,16 @@ impl DurableObject for Server {
     fn new(object: worker::State, env: Env) -> Self {
         write_log(&env);
         ENV.set(Some(env));
-        Self { object, state: OnceCell::new() }
+        Self { object, state: OnceCell::new(), counts: RefCell::default() }
     }
 
     async fn fetch(&self, request: Request) -> Result<Response> {
+        // Before anything else, so that saying no costs next to nothing.
+        let (from, open) = (source(&address(&request)?), OPEN.contains(&request.path().as_str()));
+        let minute = worker::Date::now().as_millis() / 60_000;
+        if self.counts.borrow_mut().is_too_many(minute, from, open, most("STRANGERS", 60), most("EVERYBODY", 1500)) {
+            return error(429, "短い時間に操作が続いています。1分ほど待ってからお試しください");
+        }
         let state = self.state().await?.clone();
         // Codes in the log are for development. By mistake online, this answers nobody.
         let host = request.url()?.host_str().unwrap_or_default().to_owned();
