@@ -37,6 +37,13 @@ spec:
         - binding: FILES
           bucketName: files
           managed: true
+      # Never a secret: this repository is public.
+      envVars:
+        - name: PUBLIC_URL
+          value: https://neutrino.txcloud.app
+        # Who a "Sign in with Apple" token has to be made out to. It is in every copy of the app.
+        - name: APPLE_BUNDLE_ID
+          value: com.quantumbox.neutrino
       readinessProof:
         path: /health
         expectedBody: ok

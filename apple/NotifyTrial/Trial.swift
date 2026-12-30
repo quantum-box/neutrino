@@ -3,7 +3,7 @@ import UserNotifications
 
 /// Development only. The Simulator does not start the extension for a notification made with
 /// `simctl push`, so this runs its code in a process of its own:
-/// SIMCTL_CHILD_PAYLOAD="$(cat payload.json)" xcrun simctl launch --console <device> dev.musubi.trial
+/// SIMCTL_CHILD_PAYLOAD="$(cat payload.json)" xcrun simctl launch --console <device> com.quantumbox.neutrino.trial
 @main
 struct Trial: App {
     @State private var text = "…"

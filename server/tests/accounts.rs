@@ -365,10 +365,10 @@ async fn apple_tokens_are_checked_and_work_once() {
     let key = EncodingKey::from_rsa_pem(include_bytes!("common/test-only-key.pem")).unwrap();
     let mut public = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
     public.common.key_id = Some("k1".into());
-    let s = Server::with(None, Some(Apple::with_keys("dev.musubi.app".into(), JwkSet { keys: vec![public] }))).await;
+    let s = Server::with(None, Some(Apple::with_keys("com.quantumbox.neutrino".into(), JwkSet { keys: vec![public] }))).await;
     let nonce = || async { s.post("", "/v1/apple/nonce", json!({})).await.1["nonce"].clone() };
     let token = |changes: Value| {
-        let claims = json!({ "iss": "https://appleid.apple.com", "aud": "dev.musubi.app", "sub": "person-1", "exp": now_ms() / 1000 + 600 });
+        let claims = json!({ "iss": "https://appleid.apple.com", "aud": "com.quantumbox.neutrino", "sub": "person-1", "exp": now_ms() / 1000 + 600 });
         let header = Header { kid: Some("k1".into()), ..Header::new(Algorithm::RS256) };
         jsonwebtoken::encode(&header, &plus(claims, changes), &key).unwrap()
     };
