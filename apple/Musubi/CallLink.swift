@@ -35,12 +35,12 @@ final class CallLink {
         self.steps = steps
         Task {
             // Without an answer, two devices in the same network still find each other.
-            let known = await withTaskGroup(of: [Calls.Server].self) { group in
-                group.addTask { await servers?.value ?? [] }
-                group.addTask { try? await Task.sleep(for: .seconds(4)); return [] }
-                defer { group.cancelAll() }
-                return await group.next() ?? []
+            let patience = Task {
+                try await Task.sleep(for: .seconds(4))
+                servers?.cancel()
             }
+            let known = await servers?.value ?? []
+            patience.cancel()
             guard !isClosed else { return }
             do {
                 try begin(known)

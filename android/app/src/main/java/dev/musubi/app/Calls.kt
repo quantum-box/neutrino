@@ -187,6 +187,8 @@ object Calls {
     fun reset() {
         waiting?.cancel(); expected = null; wish = null
         tell("reset")
+        // The library knows nothing of a call that was only expected.
+        show()
     }
 
     // What the library makes of it
