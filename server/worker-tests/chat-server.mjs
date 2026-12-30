@@ -25,8 +25,7 @@ if (existsSync(path) && !lstatSync(path).isSymbolicLink()) renameSync(path, file
 if (!existsSync(path)) symlinkSync(file, path);
 
 // Unlimited here, unless a test is about just that: all requests come from the same address.
-const limit = (name, usual) => ({ namespace_id: name, simple: { limit: Number(process.env[name] ?? usual), period: 60 } });
-const { SMS = "", RUST_LOG = "" } = process.env;
+const { SMS = "", RUST_LOG = "", STRANGERS = "1000000000", EVERYBODY = "1000000000", TXCLOUD_ORIGIN_TOKEN = "" } = process.env;
 const server = new Miniflare(convertV4MiniflareOptions({
   name: "neutrino",
   host,
@@ -40,8 +39,7 @@ const server = new Miniflare(convertV4MiniflareOptions({
   durableObjects: { SERVER: { className: "Server", useSQLite: true } },
   r2Buckets: { FILES: "neutrino-files" },
   resourcePersistencePath: kept,
-  ratelimits: { STRANGERS: limit("STRANGERS", 1e9), EVERYBODY: limit("EVERYBODY", 1e9) },
-  bindings: { SMS, RUST_LOG: RUST_LOG.split(",")[0] },
+  bindings: { SMS, RUST_LOG: RUST_LOG.split(",")[0], STRANGERS, EVERYBODY, TXCLOUD_ORIGIN_TOKEN },
   cf: false,
   log: new Log(LogLevel.WARN),
 }));

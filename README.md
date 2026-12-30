@@ -45,11 +45,11 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 
 ## Cloudflare で動かす
 
-サーバーは Cloudflare の Workers でも動きます。プロトタイプはこちらに置く予定で、まだどこにも公開していません。
+サーバーは Cloudflare の Workers でも動きます。プロトタイプは、Workers を動かす Tachyon Cloud Apps に置く予定で、まだどこにも公開していません。
 
-- 受付の Worker が、接続元ごとの回数を数えます。登録やログインなどは1分に60回、全体は1分に1500回までで、数は `server/wrangler.toml` にあります。
-- その後ろに Durable Object が1つだけあり、データ（中の SQLite）と新着の接続をすべて持ちます。書き込みの順番はここで決まります。
-- 端末が暗号化した写真は R2 の `neutrino-files` に置きます。最初に置く前に1回だけ `wrangler r2 bucket create neutrino-files` で作ります。公開の設定は付けません。手元では何も要りません。
+- 受付の Worker の後ろに Durable Object が1つだけあり、データ（中の SQLite）と新着の接続をすべて持ちます。書き込みの順番はここで決まります。
+- 接続元ごとの回数も、ここで最初に数えます。登録やログインなどは1分に60回、全体は1分に1500回までです。`STRANGERS` と `EVERYBODY` で変えられます。
+- 端末が暗号化した写真は R2 に置きます。バケットは Cloud Apps が作ります。手元では何も要りません。
 - 予約したアカウントの削除は、だれも使っていなくても10分ごとに確かめます。
 
 この Mac で試すには、Node.js 22 以降が要ります。Cloudflare のアカウントは要りません。
@@ -62,7 +62,14 @@ cd server && worker-tests/node_modules/.bin/wrangler dev --port 8787 --var SMS:l
 ```
 
 `SMS=log` は localhost と 127.0.0.1 でだけ働き、ほかのアドレスでは、サーバー全体が 503 を返します。
-設定は下の表と同じ名前です。鍵は `wrangler.toml` に書かず、手元では `server/.dev.vars`、置いた先では `wrangler secret put 名前` で渡します。`DATABASE_PATH`、`FILES_DIR`、`PORT`、`_FILE` の付く名前は使いません。
+設定は下の表と同じ名前です。鍵はファイルに書いてコミットせず、手元では `server/.dev.vars`、置いた先では Cloud Apps の秘密の値として渡します。`DATABASE_PATH`、`FILES_DIR`、`PORT`、`_FILE` の付く名前は使いません。
+
+### Tachyon Cloud Apps に置く
+
+設定は `tachyon.yaml` にあります。`main` が変わると、Cloud Apps が組み立てて置きます。
+
+- Workers の設定は `tachyon.yaml` から作られます。`server/wrangler.toml` は手元と試験のためのもので、置いた先では使いません。Durable Object や日付を変えるときは、両方を直します。
+- Cloud Apps は手前に自分の Worker を置くので、接続元は `x-txcloud-client-ip` で受け取ります。`TXCLOUD_ORIGIN_TOKEN` と同じ値が `x-txcloud-origin-token` に付いているときだけ信じます。この値は Cloud Apps が自動で渡します。
 
 まだできないこと:
 

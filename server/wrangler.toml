@@ -1,4 +1,5 @@
-# The server on Cloudflare: see src/worker.rs. Secrets are not in here: README.md says how to set them.
+# The server on Cloudflare: see src/worker.rs. This is for this computer and for tests. Online,
+# Tachyon Cloud Apps makes its own from tachyon.yaml, so a change here belongs there too.
 name = "neutrino"
 main = "build/index.js"
 compatibility_date = "2026-12-01"
@@ -20,15 +21,3 @@ new_sqlite_classes = ["Server"]
 [[r2_buckets]]
 binding = "FILES"
 bucket_name = "neutrino-files"
-
-# For each address, in one minute. Much stricter ones for each phone number, person and question
-# are in the server itself.
-[[ratelimits]]
-name = "STRANGERS"
-namespace_id = "1"
-simple = { limit = 60, period = 60 }
-
-[[ratelimits]]
-name = "EVERYBODY"
-namespace_id = "2"
-simple = { limit = 1500, period = 60 }
