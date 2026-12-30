@@ -703,6 +703,17 @@ final class Store {
         try await loadKeys()
     }
 
+    /// Back from the page on which a member of Tachyon leaves. Whether they did only Tachyon knows.
+    func recheckMember() async throws {
+        guard let account else { return }
+        do {
+            let said: [String: Bool] = try await API.call("POST", "/v1/member/recheck", token: token)
+            if said["left"] == true, self.account == account { end() }
+        } catch let error as APIError where error.status == 401 {
+            // The server was quicker, and has already ended this sign-in.
+        }
+    }
+
     func stay() async throws {
         let _: Empty = try await API.call("POST", "/v1/me/stay", token: token)
         try await loadKeys()

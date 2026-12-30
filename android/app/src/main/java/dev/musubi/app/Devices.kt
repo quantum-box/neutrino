@@ -717,27 +717,38 @@ private enum class AccountPart { Devices, Logins, Delete }
     val store = LocalStore.current
     val work = rememberLasting()
     var changing by remember { mutableStateOf(false) }
-    var typing by remember { mutableStateOf(false) }
+    /** What to do once the code was typed. */
+    var typing: (suspend () -> Unit)? by remember { mutableStateOf(null) }
+    var methods: SignInMethods? by remember { mutableStateOf(null) }
     val phone = store.keys?.phone
     BackHandler { onBack() }
+    LaunchedEffect(Unit) { try { methods = Api.call("GET", "/v1/methods", null) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+    LaunchedEffect(Member.back) {
+        val back = Member.back ?: return@LaunchedEffect
+        Member.back = null
+        work.run { Member.finish(back, adding = true)?.let { store.addLogin(it) } }
+    }
+    /** The code on this device may be used only by its owner. Otherwise the one on paper is needed. */
+    fun withCode(reason: String, go: suspend () -> Unit) = work.run {
+        if (store.currentCode(store.loadKeys()) == null) typing = go else if (confirmOwner(reason)) go()
+    }
     LaunchedEffect(Unit) { try { store.loadKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     FormPage("ログイン方法", onBack) {
         Part(footer = "新しい端末でログインするときの本人確認に使います。") { 
             Fact("電話番号", phone ?: "なし")
             if (store.keys?.google == true) Fact("Google アカウント", "使えます")
+            if (store.keys?.tachyon == true) Fact("TACHYON アカウント", "使えます")
+            else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
         }
         Text(if (phone == null) "番号を登録" else "番号を変える", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         if (changing) PhoneProof("新しい番号を確かめます。") { ticket ->
             lasting.async { store.addLogin(ticket) }.await()
             changing = false
-        } else MainButton(if (phone == null) "電話番号を登録" else "新しい番号に変える", busy = work.busy) {
-            // The code on this device may be used only by its owner. Otherwise the one on paper is needed.
-            work.run { if (store.currentCode(store.loadKeys()) == null) typing = true else changing = confirmOwner("ログインに使う電話番号を変えます") }
-        }
+        } else MainButton(if (phone == null) "電話番号を登録" else "新しい番号に変える", busy = work.busy) { withCode("ログインに使う電話番号を変えます") { changing = true } }
         Trouble(work.error)
         Text("盗まれた端末から変えられないように、復元コードも使います。", color = LocalColors.current.quiet)
     }
-    if (typing) TypeCodeDialog({ typing = false }) { store.keepCode(it); changing = true }
+    typing?.let { go -> TypeCodeDialog({ typing = null }) { store.keepCode(it); go() } }
 }
 
 @Composable private fun SignOutPart() {
@@ -760,7 +771,7 @@ private enum class AccountPart { Devices, Logins, Delete }
     ErrorDialog(work.error, "ログアウトできませんでした") { work.error = null }
 }
 
-/** Deleting the account, with a week to think again. */
+/** Deleting the account, with a week to think again. Members of Tachyon leave there, and at once. */
 @Composable private fun DeleteAccountPage(onBack: () -> Unit) {
     val store = LocalStore.current
     val work = rememberLasting()
@@ -769,9 +780,13 @@ private enum class AccountPart { Devices, Logins, Delete }
     FormPage("アカウントの削除", onBack) {
         LeavingCard()
         Text("スマホを替えるだけなら、削除はいりません。「スマホを替える・なくした」から移せます。")
-        if ((store.keys?.leavesAt ?: 0L) == 0L) {
-            Part(footer = "7日後に削除します。それまでは、どの端末からでも取り消せます。\n\n名前、ID、友だち、予定、預けた会話の控えが消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + if (store.bots.isEmpty()) "" else "\n\nボットも止まり、元には戻せません。") {
-                Act("アカウントを削除", isDangerous = true, enabled = !work.busy) { asking = true }
+        val isMember = store.keys?.tachyon == true
+        if (isMember || (store.keys?.leavesAt ?: 0L) == 0L) {
+            Part(footer = (if (isMember) "TACHYON の画面を開きます。そこで退会すると、このアカウントもすぐに削除します。取り消せません。" else "7日後に削除します。それまでは、どの端末からでも取り消せます。") +
+                "\n\n名前、ID、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + if (store.bots.isEmpty()) "" else "\n\nボットも止まり、元には戻せません。") {
+                Act("アカウントを削除", isDangerous = true, enabled = !work.busy) {
+                    if (isMember) work.run { if (confirmOwner("アカウントを削除します")) Member.openAccount(store.token) } else asking = true
+                }
             }
             Trouble(work.error)
         }

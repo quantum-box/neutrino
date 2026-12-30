@@ -401,7 +401,7 @@ async fn google_accounts_lead_to_people_too() {
     let mut public = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
     public.common.key_id = Some("k1".into());
     let s = Server::with(None, Some(Signer::with_keys(Who::Google, "server.example".into(), JwkSet { keys: vec![public] }))).await;
-    assert_eq!(s.get("", "/v1/methods").await, json!({ "phone": true, "apple": false, "google": "server.example" }));
+    assert_eq!(s.get("", "/v1/methods").await, json!({ "phone": true, "apple": false, "google": "server.example", "tachyon": false }));
     let nonce = || async { s.post("", "/v1/google/nonce", json!({})).await.1["nonce"].clone() };
     let token = |changes: Value| {
         let claims = json!({ "iss": "https://accounts.google.com", "aud": "server.example", "sub": "1234567890", "exp": now_ms() / 1000 + 600 });

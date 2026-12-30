@@ -149,11 +149,16 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 /** [active] is false while this device waits to be let in. */
 @Serializable data class Session(val token: String, val user: User, val active: Boolean)
 
-/** Proof of a phone number or Google account, good for one sign-in. [user]: nobody yet for a new one. [byGoogle] is this app's own note. */
-@Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null, val byGoogle: Boolean = false)
+/** Proof of a phone number or an account elsewhere, good for one sign-in. [user]: nobody yet for a new one. [by] is this app's own note. */
+@Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null, val by: By = By.Phone) {
+    enum class By(val title: String) { Phone("番号"), Google("Google アカウント"), Tachyon("TACHYON アカウント") }
+    val isPhone: Boolean get() = by == By.Phone
+    /** After "この". */
+    val place: String get() = if (isPhone) by.title else " ${by.title}"
+}
 
 /** [google]: the client id to ask Google with, if that is set up. */
-@Serializable data class SignInMethods(val phone: Boolean, val apple: Boolean, val google: String? = null)
+@Serializable data class SignInMethods(val phone: Boolean, val apple: Boolean, val google: String? = null, val tachyon: Boolean = false)
 
 /** Everything about my devices. */
 @Serializable data class MyKeys(
@@ -165,6 +170,8 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
     val codeParcel: String? = null,
     /** When the account will be deleted, 0 if nobody asked for it. */
     val leavesAt: Long, val devices: List<Device>, val restart: Restart? = null, val phone: String? = null, val apple: Boolean, val google: Boolean = false,
+    /** A member at Tachyon, who can only leave there. */
+    val tachyon: Boolean = false,
 ) {
     @Serializable data class Device(val key: String, val name: String, val active: Boolean, val addedAt: Long, val seenAt: Long)
     @Serializable data class Restart(val device: String, val readyAt: Long)

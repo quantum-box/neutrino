@@ -50,9 +50,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let signers = Signer::all(set);
-    if matches!(sms, Sms::Off) && signers.is_empty() {
-        tracing::warn!("nobody can sign in: set SMS=log for development, or APPLE_BUNDLE_ID or GOOGLE_CLIENT_ID");
-    }
     // The text of the key itself, or where it is.
     let key = |name: &str| match (set(name), set(&format!("{name}_FILE"))) {
         (Some(key), _) => Ok(Some(key)),
@@ -82,6 +79,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let state = State::open(&db, ai, sms, signers, Push::new(push)).await?.with_files(files);
+    if matches!(state.sms, Sms::Off) && state.signers.is_empty() && state.member.is_none() {
+        tracing::warn!("nobody can sign in: set SMS=log for development, or APPLE_BUNDLE_ID, GOOGLE_CLIENT_ID or MEMBER_ISSUER");
+    }
     spawn_timer(state.clone());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "listening");

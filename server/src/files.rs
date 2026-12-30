@@ -173,7 +173,7 @@ pub async fn put(Ctx(state): Ctx<State>, me: Me, Path((room, file)): Path<(Strin
     }
     let known: Option<(String, String, i64)> = query_as("SELECT room_id, user_id, size FROM files WHERE id = ?").bind(&file).fetch_optional(&mut *tx).await?;
     if let Some(known) = known {
-        if known != (room, me.0.id, size) {
+        if (&known.0, &known.1, known.2) != (&room, &me.0.id, size) {
             return Err(ApiError(StatusCode::CONFLICT, "この写真は、もう預かっています"));
         }
         tx.commit().await?;
@@ -201,7 +201,39 @@ pub async fn put(Ctx(state): Ctx<State>, me: Me, Path((room, file)): Path<(Strin
         tx.commit().await?;
     }
     state.files.put(&file, bytes).await.map_err(unkept)?;
+    // The account may have ended meanwhile, and the look for its photos may have come too early for this one.
+    if query_scalar::<i64>("SELECT closed_at FROM users WHERE id = ?").bind(&me.0.id).fetch_one(&state.db).await? > 0 {
+        state.files.remove(&file).await.map_err(unkept)?;
+        return Err(crate::accounts::denied());
+    }
     Ok(Json(json!({})))
+}
+
+/// Few enough for one look: at Cloudflare, each one is a request. The rest is for the next.
+const MOST_AT_ONCE: i64 = 200;
+
+/// Photos that people left who deleted their account, also under the accounts that it was begun
+/// anew from. What cannot be removed now is tried again.
+pub async fn remove_of_the_gone(state: &State) -> crate::db::Result<()> {
+    if matches!(state.files, Files::Off) {
+        return Ok(());
+    }
+    let theirs: Vec<String> = query_scalar(
+        "WITH RECURSIVE gone(id) AS (SELECT id FROM users WHERE closed_at > 0 AND successor IS NULL
+           UNION SELECT u.id FROM users u JOIN gone g ON u.successor = g.id)
+         SELECT f.id FROM files f WHERE f.user_id IN (SELECT id FROM gone) LIMIT ?",
+    )
+    .bind(MOST_AT_ONCE)
+    .fetch_all(&state.db)
+    .await?;
+    for file in theirs {
+        // First the photo, so that none is left that nobody knows of.
+        match state.files.remove(&file).await {
+            Ok(()) => drop(query("DELETE FROM files WHERE id = ?").bind(&file).execute(&state.db).await?),
+            Err(error) => tracing::error!(%error, "a photo of a deleted account is still there"),
+        }
+    }
+    Ok(())
 }
 
 /// For whoever is or was in the room. Who has left cannot know the names of later ones.

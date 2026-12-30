@@ -103,11 +103,25 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `ANTHROPIC_API_KEY` | 秘書の AI の鍵 |
 | `APPLE_BUNDLE_ID` | Apple でのサインインに使うアプリの ID |
 | `GOOGLE_CLIENT_ID` | Google でのログインに使う、ウェブ用クライアントの ID。作り方は [docs/android-push.md](docs/android-push.md) |
+| `MEMBER_ISSUER`、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` | TACHYON の会員ログイン。3つそろうまでオフ。[使い方](#tachyon-の会員ログイン) |
 | `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
 | `APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_HOST` | 通知の鍵と一緒に使う値 |
 | `FCM_KEY` | Android の通知の鍵（サービスアカウントの JSON）の中身。ファイルで渡すなら `FCM_KEY_FILE` |
 
 止める合図（SIGTERM）を受けると、接続を閉じ、残りを片づけて10秒以内に終わります。端末は自分でつなぎ直します。
+
+## TACHYON の会員ログイン
+
+電話番号、Apple、Google と並ぶ、本人確認の方法の1つです。端末の鍵、復元コード、会話の暗号化は変わりません。
+
+1. TACHYON にアプリを登録する。戻り先は `PUBLIC_URL` に `/callback` を付けたもの、scope は `openid`
+2. サーバーに `MEMBER_ISSUER`（`https://…/end-users/eud_…`）、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` を渡す。最後のものは秘密なので、コミットしない
+3. `/v1/methods` の `tachyon` が `true` になり、アプリに「TACHYON で続ける」が出る
+
+- サーバーが受け取るのは会員の番号だけです。TACHYON の token は、確かめたらすぐに失効させ、残しません。
+- 同じ人でも、Apple や Google で直接ログインしたときとは別のアカウントになります。「ログイン方法」から、使っているアカウントに TACHYON を足せます。
+- 会員がアプリの「アカウントの削除」を開くと、TACHYON の退会の画面に進みます。退会すると、neutrino のアカウントもすぐに閉じます。取り消せません。
+- 別のアプリから退会した会員は、6時間ごとに TACHYON に尋ねて見つけます。TACHYON が答えないときは、だれも消しません。
 
 ## 決めたこと
 
@@ -174,7 +188,8 @@ SMS=log OPERATORS_BIND=127.0.0.1:8788 cargo run    # http://127.0.0.1:8788
 
 - 本物の Android と iPhone での通知の確認。Android の手順は `docs/android-push.md`
 - SMS で確認コードを送ること。今は開発用にログへ出すだけ
-- 預けた写真を消す仕組み（今は残り続ける）
+- 送るのをやめた写真を、預けた先から消すこと。アカウントを削除した人の写真は消える
+- 本物の TACHYON を相手にした会員ログインの確認
 - 台帳に署名するサーバーの鍵を、アプリに埋め込むこと
 - スタンプ、通話、タイムライン
 - 招待リンクから直接アプリを開くこと（Universal Links と App Links）

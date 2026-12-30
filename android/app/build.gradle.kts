@@ -60,6 +60,8 @@ dependencies {
     implementation("androidx.credentials:credentials:1.6.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
+    // Shows the pages on which members of Tachyon sign in.
+    implementation("androidx.browser:browser:1.10.0")
     // It brings one along that is too old to ask for permissions.
     constraints { implementation("androidx.fragment:fragment:1.9.2") }
     testImplementation("junit:junit:4.13.2")

@@ -13,6 +13,7 @@ pub mod google;
 mod invites;
 mod ledger;
 mod live;
+mod member;
 pub mod operators;
 mod push;
 mod store;
@@ -28,6 +29,7 @@ pub use accounts::{phone, Sms, TrialPhone, DELETE_WAIT, RESTART_WAIT};
 pub use api::app;
 pub use signer::{Signer, Who};
 pub use files::Files;
+pub use member::Member;
 pub use push::{Apns, Fcm, Push, Sent, Service, Way};
 
 pub struct Inner {
@@ -40,6 +42,8 @@ pub struct Inner {
     pub sms_per_hour: i64,
     /// Whose accounts people can sign in with.
     pub signers: Vec<Signer>,
+    /// Where people sign in as members of Tachyon, if that is set up.
+    pub member: Option<Member>,
     pub push: Push,
     pub files: Files,
     /// ID searches per person in the current minute, against trying many IDs.
@@ -80,6 +84,7 @@ impl State {
         let public_url = clock::setting("PUBLIC_URL").unwrap_or_else(|| "http://localhost:8787".into());
         Ok(Self(Arc::new(Inner {
             db,
+            member: Member::from_settings(&public_url),
             hub: hub::Hub::default(),
             tasks: tasks::Tasks::default(),
             ai,
@@ -103,23 +108,29 @@ impl State {
         self
     }
 
+    /// For tests. Otherwise it comes from the settings. Right after `open`, like `with_files`.
+    pub fn with_member(mut self, member: Member) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").member = Some(member);
+        self
+    }
+
     /// See `Db::write`.
     pub async fn write(&self) -> db::Result<db::Tx> {
         self.db.write().await
     }
 }
 
-/// Databases made before people could sign in with Google refuse that kind. SQLite cannot change
+/// Databases made before people could sign in with Google, or as members of Tachyon, refuse that kind. SQLite cannot change
 /// the rule of a table, so the table is made anew.
 async fn widen_logins(db: &Db) -> db::Result<()> {
     let mut tx = db.write().await?;
     let made: String = db::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'logins'").fetch_one(&mut *tx).await?;
-    if made.contains("'google'") {
+    if made.contains("'tachyon'") {
         return Ok(());
     }
     tx.run(
         "CREATE TABLE logins_wide (
-           kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple', 'google')),
+           kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple', 'google', 'tachyon')),
            subject TEXT NOT NULL,
            user_id TEXT NOT NULL REFERENCES users(id),
            PRIMARY KEY (kind, subject),
@@ -136,6 +147,19 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// What has to be done from time to time. One thing that fails does not keep the others from it.
+async fn look(state: &State) {
+    if let Err(error) = member::look_for_those_who_left(state).await {
+        tracing::error!(%error, "asking Tachyon who left");
+    }
+    if let Err(error) = accounts::close_due(state).await {
+        tracing::error!(%error, "closing accounts failed");
+    }
+    if let Err(error) = files::remove_of_the_gone(state).await {
+        tracing::error!(%error, "removing photos failed");
+    }
+}
+
 /// What a server does besides answering. On Cloudflare an alarm does it: see worker.rs.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_timer(state: State) {
@@ -143,9 +167,7 @@ pub fn spawn_timer(state: State) {
         loop {
             {
                 let _busy = state.tasks.begin();
-                if let Err(error) = accounts::close_due(&state).await {
-                    tracing::error!(%error, "closing accounts failed");
-                }
+                look(&state).await;
             }
             clock::sleep(Duration::from_secs(10)).await;
         }
@@ -161,6 +183,11 @@ pub async fn wind_up(state: &State) {
 /// Deletes the accounts whose time has come, without waiting for the timer.
 pub async fn close_now(state: &State) -> db::Result<()> {
     accounts::close_due(state).await
+}
+
+/// For tests: all that the timer does.
+pub async fn look_now(state: &State) {
+    look(state).await;
 }
 
 /// For tests: what happens at the start with accounts from before the public record of keys.

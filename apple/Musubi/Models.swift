@@ -221,18 +221,22 @@ struct Session: Codable, Sendable {
     let active: Bool
 }
 
-/// Proof of a phone number or Apple account, good for one sign-in.
+/// Proof of a phone number or an account elsewhere, good for one sign-in.
 struct Ticket: Codable, Hashable, Sendable {
     let ticket: String
     let account: String
     /// Nobody yet for a new number.
     let user: User?
     /// Not from the server: how it was proved.
-    var byApple: Bool?
-    var isPhone: Bool { byApple != true }
+    var by: By?
+    enum By: String, Codable, Sendable { case apple = "Apple Account", tachyon = "TACHYON アカウント" }
+    var isPhone: Bool { by == nil }
+    /// After "この".
+    var place: String { by.map { " \($0.rawValue)" } ?? "番号" }
 }
 
-struct SignInMethods: Codable, Sendable { let phone: Bool, apple: Bool }
+/// `tachyon`: not said by older servers.
+struct SignInMethods: Codable, Sendable { let phone: Bool, apple: Bool, tachyon: Bool? }
 
 /// Everything about my devices.
 struct MyKeys: Codable, Hashable, Sendable {
@@ -267,6 +271,8 @@ struct MyKeys: Codable, Hashable, Sendable {
     let restart: Restart?
     let phone: String?
     let apple: Bool
+    /// A member at Tachyon, who can only leave there. Not said by older servers.
+    let tachyon: Bool?
 }
 
 /// The account that a recovery code belongs to.

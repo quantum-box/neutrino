@@ -711,6 +711,18 @@ class Store {
         loadKeys()
     }
 
+    /** Back from the page on which a member of Tachyon leaves. Whether they did only Tachyon knows. */
+    suspend fun recheckMember() {
+        val account = account ?: return
+        try {
+            val said: Map<String, Boolean> = Api.call("POST", "/v1/member/recheck", token)
+            if (said["left"] == true && this.account == account) end()
+        } catch (e: ApiError) {
+            // 401: the server was quicker, and has already ended this sign-in.
+            if (e.status != 401) error = e.message
+        }
+    }
+
     suspend fun stay() {
         Api.call<Empty>("POST", "/v1/me/stay", token)
         loadKeys()

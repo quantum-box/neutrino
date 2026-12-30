@@ -125,6 +125,11 @@ object Secrets {
     fun save(lock: Vault.Lock, account: String) = put("vault:$account", lock)
     fun forgetLock(account: String) { maybe { write("vault:$account", null) } }
 
+    /** A sign-in that is going on in the browser. */
+    var member: Member.Begun?
+        get() = maybe { certain("member") }
+        set(new) = put("member", new)
+
     /** Opens what the server puts into notifications for this device. */
     fun noteKey(create: Boolean = false): ByteArray? = read("notes") ?: if (create) ByteArray(32).also { SecureRandom().nextBytes(it); write("notes", it) } else null
     fun forgetNoteKey() { maybe { write("notes", null) } }

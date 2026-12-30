@@ -3,12 +3,14 @@ package dev.musubi.app
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
     private val aboutOwner = Question()
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { aboutPermission.answered(it) }
     private val owner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { aboutOwner.answered(it.resultCode == RESULT_OK) }
+    private val memberPage = AuthTabIntent.registerActivityResultLauncher(this) { Member.ended(it.resultUri?.takeIf { _ -> it.resultCode == AuthTabIntent.RESULT_OK }) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,7 +123,12 @@ class MainActivity : ComponentActivity() {
         // Any app can send one, also with something in it that cannot be read.
         if (intent.scheme == "reminder" || intent.scheme == "message") maybe { intent.getStringExtra("room") }?.let { Reminders.opened = it }
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { Invite.code(it) }?.let { opened = it }
+        // From browsers that do not hand it over themselves.
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { Member.take(it) }
     }
+
+    /** One of Tachyon's pages, in the browser that the person uses otherwise. It ends with a link of ours. */
+    fun openMemberPage(page: Uri) = AuthTabIntent.Builder().build().launch(memberPage, page, "musubi")
 
     suspend fun ask(name: String): Boolean = aboutPermission.ask { permission.launch(name) }
 
@@ -157,6 +165,7 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
     }
     CompositionLocalProvider(LocalStore provides store, LocalNav provides nav) {
         LaunchedEffect(MainActivity.opened) { MainActivity.opened?.let { store.openedInvite = it; MainActivity.opened = null } }
+        LaunchedEffect(Member.closed) { if (Member.closed > 0 && store.token != null) store.recheckMember() }
         // Whoever comes next begins at the start.
         LaunchedEffect(store.token == null || store.waiting) { if (store.token == null || store.waiting) nav.home() }
         if (store.token == null) SignInScreen() else if (store.waiting) WaitingScreen() else Main(store, nav)
