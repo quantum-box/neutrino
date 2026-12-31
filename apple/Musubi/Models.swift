@@ -36,6 +36,9 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     let photo: Photo?
     /// Which one it is. This app may not have it yet.
     let sticker: String?
+    /// What it answers, as this device knows it.
+    let reply: Reply?
+    let reactions: [Reaction]
     var id: String { "\(senderId):\(clientId)" }
     var date: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
     var isText: Bool { kind.isEmpty }
@@ -48,6 +51,28 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
         guard let card else { return body }
         return ([card.title] + card.options.map { "・\($0.text)" }).joined(separator: "\n")
     }
+
+    /// `of` said it. `seq`: its place here, if this device has it.
+    struct Reply: Codable, Hashable, Sendable {
+        let to: String, of: String, seq: Int64?, kind: String, body: String
+        var words: String {
+            switch kind {
+            case "": body
+            case "photo": "写真"
+            case Sticker.kind: Sticker.words(body)
+            case "poll": "投票：\(body)"
+            case "plan": "予定：\(body)"
+            case "unsent": "取り消されたメッセージ"
+            default: "この端末にないメッセージ"
+            }
+        }
+    }
+    struct Reaction: Codable, Hashable, Sendable { let emoji: String, who: [String] }
+
+    /// The same for a reply that is still being written.
+    var quoted: Reply { Reply(to: clientId, of: senderId, seq: seq, kind: photo != nil ? "photo" : sticker != nil ? Sticker.kind : "", body: sticker ?? body) }
+    /// A poll or a plan is cancelled instead.
+    var canBeUnsent: Bool { isText || photo != nil || sticker != nil }
 
     struct Answer: Codable, Hashable, Sendable {
         struct New: Codable, Hashable, Identifiable, Sendable {
@@ -94,6 +119,8 @@ extension Message {
         answer = try c.decodeIfPresent(Answer.self, forKey: .answer)
         photo = try c.decodeIfPresent(Photo.self, forKey: .photo)
         sticker = try c.decodeIfPresent(String.self, forKey: .sticker)
+        reply = try c.decodeIfPresent(Reply.self, forKey: .reply)
+        reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
     }
 }
 
@@ -284,12 +311,28 @@ struct Outgoing: Codable, Identifiable, Hashable, Sendable {
     var createdAt: Int64
     /// Waits for me to decide, not for the network.
     var held = false
-    /// Empty for a text, or `sticker`.
+    /// Empty for a text, or `sticker` or `reply`.
     var kind = ""
     var sticker: String? { kind == Sticker.kind ? Sticker.id(in: body) : nil }
+    var reply: NewReply? { kind == NewReply.kind ? try? JSONDecoder().decode(NewReply.self, from: Data(body.utf8)) : nil }
+    /// What it says, in words alone.
+    var words: String { reply?.text ?? sticker.map(Sticker.words) ?? body }
 
     /// "On my way" must not arrive hours later. After an hour I decide again.
     var isOld: Bool { Date.now.timeIntervalSince1970 * 1000 - Double(createdAt) > 3600 * 1000 }
+}
+
+/// As it is sent: what it is about is only named, by its id and who said it.
+struct NewReply: Codable, Hashable, Sendable {
+    static let kind = "reply"
+    let to: String, of: String, text: String
+}
+
+/// A text found in a chat. `body` is the part of it where the words stand.
+struct Hit: Decodable, Hashable, Identifiable, Sendable {
+    let roomId: String, seq: Int64, senderId: String, createdAt: Int64, body: String
+    var id: String { "\(roomId):\(seq)" }
+    var date: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
 }
 
 enum LiveEvent: Decodable, Sendable {

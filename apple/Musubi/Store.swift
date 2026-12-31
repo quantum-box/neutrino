@@ -102,6 +102,11 @@ final class Store {
     private(set) var ledger: Talk.Ledger?
     /// Everything there is comes in for the first time.
     private(set) var catchingUp = false
+    /// What I am writing an answer to, by room.
+    var replying: [String: Message] = [:]
+    /// What a chat should show as soon as it is open.
+    struct Jump: Equatable { let room: String, seq: Int64 }
+    var jump: Jump?
     /// My other devices, after I came back with the code: any of them may be lost.
     private(set) var oldDevices: [MyKeys.Device] = []
 
@@ -392,6 +397,7 @@ final class Store {
         (chats, keptPlans, keptTasks, listed, waitingFor, seen) = ([:], [:], [:], [], [:], [:])
         (told, written, namedDesk) = ([:], [:], nil)
         (messages, outgoing, photos, typing, drafts) = ([:], [], [], [:], [:])
+        (replying, jump) = ([:], nil)
         (savedDrafts, shown, hasEarlier) = ([:], [:], [])
     }
 
@@ -1218,13 +1224,21 @@ final class Store {
         guard let page = try? vault.page(roomId, limit: shown[roomId] ?? 50) else {
             return checkVault()
         }
+        put(roomId, page)
+    }
+
+    private func put(_ roomId: String, _ page: (messages: [Message], more: Bool)) {
         messages[roomId] = page.messages
+        // Nobody answers what was taken back meanwhile.
+        if let about = replying[roomId], page.messages.contains(where: { $0.id == about.id && $0.kind == "unsent" }) { replying[roomId] = nil }
         if page.more { hasEarlier.insert(roomId) } else { hasEarlier.remove(roomId) }
     }
 
     func open(_ roomId: String?) {
         openRoom = roomId
         guard let roomId else { return }
+        // Back to where I stopped reading, unless that is very far.
+        if let unread = room(roomId)?.unread, unread > 30 { shown[roomId] = max(shown[roomId] ?? 50, min(unread, 500) + 20) }
         show(roomId)
         // Otherwise it is marked once everything new has arrived.
         if online, ready, !syncing { Task { await markRead(roomId) } }
@@ -1234,6 +1248,33 @@ final class Store {
         shown[roomId, default: 50] += 100
         show(roomId)
     }
+
+    /// Whether a message is on screen now, or could be brought there.
+    func reach(_ seq: Int64, in roomId: String) -> Bool {
+        if messages[roomId]?.contains(where: { $0.seq == seq }) == true { return true }
+        guard let vault else { return false }
+        guard let page = try? vault.page(roomId, limit: shown[roomId] ?? 50, from: seq) else {
+            checkVault()
+            return false
+        }
+        shown[roomId] = max(50, page.messages.count)
+        put(roomId, page)
+        return page.messages.contains { $0.seq == seq }
+    }
+
+    /// Looks on this device alone: the server cannot read any of it.
+    func search(_ words: String) async -> [Hit] {
+        guard let vault else { return [] }
+        let without = desk.map { [$0.id] } ?? []
+        guard let hits = await Task.detached(operation: { try? vault.search(words, without: without) }).value else {
+            checkVault()
+            return []
+        }
+        return hits.filter { room($0.roomId) != nil }
+    }
+
+    /// Everything that came while the app was closed is here.
+    var isCaughtUp: Bool { synced && !catchingUp }
 
     /// Fetches everything new in all chats and opens it.
     private func sync() async throws {
@@ -1416,9 +1457,31 @@ final class Store {
 
     // MARK: Talking
 
+    /// What was typed, as an answer if it is one.
+    func say(_ text: String, to roomId: String) {
+        guard let about = replying[roomId] else { return _ = send(text, to: roomId) }
+        guard let body = try? JSONEncoder().encode(NewReply(to: about.clientId, of: about.senderId, text: text)) else { return }
+        if send(String(decoding: body, as: UTF8.self), kind: NewReply.kind, to: roomId) { replying[roomId] = nil }
+    }
+
+    /// `nil` takes the last one back.
+    func react(_ emoji: String?, to message: Message) async {
+        struct React: Encodable { let to: String, of: String, emoji: String? }
+        await attempt { try await self.post("react", React(to: message.clientId, of: message.senderId, emoji: emoji), in: message.roomId) }
+    }
+
+    /// Erases it on every device that hears of it.
+    func unsend(_ message: Message) async {
+        await attempt {
+            try await self.post("unsend", ["to": message.clientId], in: message.roomId)
+            // Without its key nobody can open the photo any more. The server need not keep it either.
+            if let photo = message.photo { let _: Empty? = try? await API.call("DELETE", "/v1/mls/rooms/\(message.roomId)/files/\(photo.file)", token: self.token) }
+        }
+    }
+
     /// Kept on this device before anything else, so that it cannot get lost on the way.
-    func send(_ body: String, kind: String = "", to roomId: String) {
-        if roomId == desk?.id, body.unicodeScalars.count > Self.mostAsked { return error = Self.tooLong.text }
+    @discardableResult func send(_ body: String, kind: String = "", to roomId: String) -> Bool {
+        if roomId == desk?.id, body.unicodeScalars.count > Self.mostAsked { error = Self.tooLong.text; return false }
         let item = Outgoing(id: UUID().uuidString, roomId: roomId, body: body, createdAt: Date.now.ms, kind: kind)
         do {
             try openVault()
@@ -1426,12 +1489,14 @@ final class Store {
             try vault.queue(item)
         } catch {
             checkVault()
-            return self.error = error.localizedDescription
+            self.error = error.localizedDescription
+            return false
         }
         outgoing.append(item)
-        if kind.isEmpty { (savedDrafts[roomId], drafts[roomId]) = (nil, nil) }
+        if kind != Sticker.kind { (savedDrafts[roomId], drafts[roomId]) = (nil, nil) }
         Task { await flush() }
         Task { if await Reminders.askOnce() { await registerPush() } }
+        return true
     }
 
     /// Whatever is being written stays there.
@@ -2054,6 +2119,7 @@ final class Store {
         case "": return message.body
         case "photo": return "写真"
         case Sticker.kind: return message.sticker.map(Sticker.words) ?? "スタンプ"
+        case "unsent": return "\(who)がメッセージの送信を取り消しました"
         case "shown":
             let count = (try? JSONDecoder().decode([String: Int].self, from: Data(message.body.utf8)))?["count"]
             return "\(who)が、このトークの会話\(count.map { "\($0)件" } ?? "")を AI に渡しました"
