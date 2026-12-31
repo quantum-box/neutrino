@@ -1,7 +1,7 @@
 //! Encrypted chats for the app. Every call may ask the server and wait for it, so the app makes
 //! them one after another on a thread of its own. Reading messages needs none of this: see `Vault::page`.
 
-use crate::{Error, Result, Vault, cards, desk, history, photos, replies, stickers};
+use crate::{Error, Result, Vault, calls, cards, desk, history, photos, replies, stickers};
 use e2ee::{Error as Trouble, server::Service, device::{Device, TITLE, new_id}, remote::{GetOnly, Remote, Wire}};
 use keys::{DeviceList, Key, hex};
 use rusqlite::OpenFlags;
@@ -291,7 +291,7 @@ impl<W: Wire> Talk<W> {
             rooms.insert(id.clone(), json!({
                 "title": d.title(&id)?, "people": d.people(&id)?, "inside": d.is_inside(&id)?, "left": d.has_left(&id)?,
                 "ask": [], "since": self.vault.since(&id)?, "last": self.vault.last(&id, &d.account)?,
-                "own": false, "behind": d.behind.contains(&id),
+                "own": false, "behind": d.behind.contains(&id), "call": self.vault.open_call(&id, &d.account)?,
                 "plans": self.vault.plans(&id)?, "tasks": desk::read(&self.vault.0, &id)?.tasks,
                 "unread": self.vault.unread(&id, &d.account, self.reads.get(&id).copied().unwrap_or(0))?,
             }));
@@ -359,7 +359,7 @@ impl<W: Wire> Talk<W> {
 
     /// Safe to repeat with the same id. An error means that it has not left, or that nobody can tell.
     pub fn send(&mut self, id: &str, room: &str, with: Option<&str>, kind: &str, text: &str) -> Result<()> {
-        if !cards::is_valid(kind, text) || !desk::is_valid(kind, text) || !photos::is_valid(kind, text) || !stickers::is_valid(kind, text) || !replies::is_valid(kind, text) {
+        if !cards::is_valid(kind, text) || !desk::is_valid(kind, text) || !photos::is_valid(kind, text) || !stickers::is_valid(kind, text) || !calls::is_valid(kind, text) || !replies::is_valid(kind, text) {
             return Err(Trouble::NotAllowed("nobody could read this").into());
         }
         if kind == replies::UNSEND && !replies::is_mine(&self.vault.0, room, text)? {

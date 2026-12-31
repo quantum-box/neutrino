@@ -39,13 +39,14 @@ import kotlinx.serialization.Serializable
     /** What it answers, as this device knows it. */
     val reply: Reply? = null,
     val reactions: List<Reaction> = emptyList(),
+    val call: CallLine? = null,
 ) {
     val id: String get() = "$senderId:$clientId"
     val isText: Boolean get() = kind.isEmpty()
     /** Someone's contribution, not just something that happened. */
-    val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || sticker != null
+    val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || sticker != null || call != null
     /** What it says, in words alone. */
-    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (sticker != null) "（${Sticker.words(sticker)}）" else body
+    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (sticker != null) "（${Sticker.words(sticker)}）" else if (call != null) "（${call.name}）" else body
 
     /** [of] said it. [seq]: its place here, if this device has it. */
     @Serializable data class Reply(val to: String, val of: String, val seq: Long? = null, val kind: String, val body: String) {
@@ -216,7 +217,7 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 /** A text found in a chat. [body] is the part of it where the words stand. */
 @Serializable data class Hit(val roomId: String, val seq: Long, val senderId: String, val createdAt: Long, val body: String)
 
-@Serializable class LiveEvent(val type: String, val roomId: String? = null, val userId: String? = null, val seq: Long? = null)
+@Serializable class LiveEvent(val type: String, val roomId: String? = null, val userId: String? = null, val seq: Long? = null, val call: String? = null, val bytes: String? = null)
 
 fun now(): Long = System.currentTimeMillis()
 

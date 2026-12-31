@@ -44,7 +44,10 @@ final class Talk: Sendable {
         let own: Bool
         /// Not everything there could be read, so a message of mine may have arrived unnoticed.
         let behind: Bool
+        /// Somebody has begun a call there and has not said that it is over.
+        let call: Open?
     }
+    struct Open: Codable, Sendable { let room: String, at: Int64, text: String }
     struct State: Decodable, Sendable {
         let rooms: [String: Chat]
         var problem: String?

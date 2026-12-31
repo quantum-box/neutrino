@@ -39,15 +39,17 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     /// What it answers, as this device knows it.
     let reply: Reply?
     let reactions: [Reaction]
+    let call: CallLine?
     var id: String { "\(senderId):\(clientId)" }
     var date: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
     var isText: Bool { kind.isEmpty }
     /// Someone's contribution, not just something that happened.
-    var isSaid: Bool { isText || card != nil || answer != nil || photo != nil || sticker != nil }
+    var isSaid: Bool { isText || card != nil || answer != nil || photo != nil || sticker != nil || call != nil }
     /// What it says, in words alone.
     var words: String {
         if photo != nil { return "（写真）" }
         if let sticker { return "（\(Sticker.words(sticker))）" }
+        if let call { return "（\(call.name)）" }
         guard let card else { return body }
         return ([card.title] + card.options.map { "・\($0.text)" }).joined(separator: "\n")
     }
@@ -121,6 +123,39 @@ extension Message {
         sticker = try c.decodeIfPresent(String.self, forKey: .sticker)
         reply = try c.decodeIfPresent(Reply.self, forKey: .reply)
         reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
+        call = try c.decodeIfPresent(CallLine.self, forKey: .call)
+    }
+}
+
+/// What a chat shows about a call. `how`: nothing yet, or how whoever called says that it ended.
+struct CallLine: Codable, Hashable, Sendable {
+    enum How: String, Codable, Sendable {
+        case answered, declined, missed, cancelled, busy, failed
+        /// Only while the end of a call is on screen.
+        case elsewhere, lost
+    }
+    let video: Bool, how: How?, secs: Int
+    var name: String { video ? "ビデオ通話" : "音声通話" }
+    /// It rang here, and nobody talked.
+    func isMissed(mine: Bool) -> Bool { !mine && [.missed, .cancelled, .busy].contains(how) }
+    func text(mine: Bool) -> String {
+        switch how {
+        case .answered, .lost: "\(name) \(secs.asTime)"
+        case .failed: "\(name)（つながりませんでした）"
+        case .declined: mine ? "\(name)（応答なし）" : "\(name)（出ませんでした）"
+        case .missed: mine ? "\(name)（応答なし）" : "不在着信（\(name)）"
+        case .cancelled: mine ? "\(name)（キャンセル）" : "不在着信（\(name)）"
+        case .busy: mine ? "\(name)（相手は通話中でした）" : "不在着信（\(name)）"
+        case .elsewhere, nil: mine ? name : "\(name)の着信"
+        }
+    }
+}
+
+extension Int {
+    /// Minutes and seconds, as on any phone.
+    var asTime: String {
+        let rest = String(format: "%02d", self % 60)
+        return self >= 3600 ? "\(self / 3600):\(String(format: "%02d", self / 60 % 60)):\(rest)" : "\(self / 60):\(rest)"
     }
 }
 
@@ -339,9 +374,11 @@ enum LiveEvent: Decodable, Sendable {
     case envelope(roomId: String)
     case read(roomId: String, userId: String, seq: Int64)
     case typing(roomId: String, userId: String)
+    /// From another device in a call, sealed for this one.
+    case signal(call: String, bytes: String)
     case refresh
 
-    private enum Key: String, CodingKey { case type, roomId, userId, seq }
+    private enum Key: String, CodingKey { case type, roomId, userId, seq, call, bytes }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -357,6 +394,8 @@ enum LiveEvent: Decodable, Sendable {
             self = .typing(
                 roomId: try c.decode(String.self, forKey: .roomId),
                 userId: try c.decode(String.self, forKey: .userId))
+        case "signal":
+            self = .signal(call: try c.decode(String.self, forKey: .call), bytes: try c.decode(String.self, forKey: .bytes))
         default:
             self = .refresh
         }

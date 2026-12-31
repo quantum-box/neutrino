@@ -86,6 +86,7 @@ final class Glance: Sendable {
         if let card = message.card { body = (card.isPlan ? "予定: " : "投票: ") + card.title }
         if message.photo != nil { body = "写真" }
         if let sticker = message.sticker { body = Sticker.words(sticker) }
+        if let call = message.call { body = call.text(mine: false) }
         guard !body.isEmpty else { return .nothing }
         // The server can hold a notification back, so an old message must not look like a new one.
         if now.timeIntervalSince(message.date) > 3600 { body = "（\(message.date.day) \(message.date.clock)）\(body)" }

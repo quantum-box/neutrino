@@ -291,7 +291,7 @@ impl<W: Wire> Talk<W> {
                 for i in items.into_iter().flatten().filter(|i| (lo..=hi).contains(&i.seq)) {
                     // Only what the server says this same person sent there.
                     let at: Option<i64> = tx.query_row("SELECT at FROM wanted WHERE room = ? AND seq = ? AND id = ? AND sender = ? AND state IN (0, 2)", params![room, i.seq, i.id, who], |r| r.get(0)).optional()?;
-                    let Some(at) = at.filter(|_| ["", "reply", "react", "unsend", "unsent", "title", "leave", "photo", "sticker", "poll", "plan", "vote", "plan_set", "card_cancel", "shown"].contains(&i.kind.as_str())) else { continue };
+                    let Some(at) = at.filter(|_| ["", "reply", "react", "unsend", "unsent", "title", "leave", "photo", "sticker", "poll", "plan", "vote", "plan_set", "card_cancel", "shown", "call", "call_end"].contains(&i.kind.as_str())) else { continue };
                     tx.execute("DELETE FROM opened WHERE room = ? AND seq = ? AND kind IN ('gap', 'added')", params![room, i.seq])?;
                     let origin = if i.kind == "title" { i.seq } else { 0 };
                     let new = tx.execute(

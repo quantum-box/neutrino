@@ -320,6 +320,7 @@ class Store {
     /** Takes this device off my list, then forgets everything on it. If my list is in doubt, it
      * can only end the sign-in. */
     suspend fun signOut() {
+        Calls.hang()
         val account = account ?: return
         if (Secrets.start(account) != null) {
             // My new beginning may have taken effect unnoticed. Then its code must be shown first.
@@ -394,6 +395,7 @@ class Store {
     }
 
     private fun close() {
+        Calls.reset()
         saving?.cancel()
         retrying?.cancel()
         looking?.cancel()
@@ -1398,6 +1400,8 @@ class Store {
         showAll()
         arrange()
         Reminders.set(plans, tasks)
+        // Where I want no notice, nothing rings either.
+        Calls.look(rooms.filter { it.kind == "direct" && it.muted != true && stop(it) == null }.mapNotNull { chats[it.id]?.call })
         saveSoon()
         openRoom?.let { scope.launch { markRead(it) } }
     }
@@ -1426,6 +1430,7 @@ class Store {
                 }
                 saveSoon()
             }
+            "signal" -> Calls.heard(event.call ?: return, event.bytes ?: return)
             "typing" -> {
                 val room = room(roomId) ?: return
                 if (room.isSecretary) return
@@ -1824,6 +1829,9 @@ class Store {
         maybe { reload() }
     }
 
+    /** That a call begins, or how it ended. The same [id] again is the same message. */
+    suspend fun sayCall(kind: String, id: String, text: String, room: String) = postText(kind, text, room, listOf(id))
+
     // Photos
 
     fun send(picture: Picture, room: String) { photos = photos + SendingPhoto(room, picture); sendPhotos() }
@@ -2098,6 +2106,7 @@ class Store {
             "photo" -> "写真"
             Sticker.KIND -> message.sticker?.let { Sticker.words(it) } ?: "スタンプ"
             "unsent" -> "${who}がメッセージの送信を取り消しました"
+            "call" -> message.call?.text(message.senderId == me?.id) ?: "通話"
             "shown" -> {
                 val count = maybe { plain.decodeFromString<Map<String, Int>>(message.body)["count"] }
                 "${who}が、このトークの会話${count?.let { "${it}件" } ?: ""}を AI に渡しました"

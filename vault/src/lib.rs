@@ -2,6 +2,7 @@
 //! the last known home screen. One encrypted file, and every step is saved whole or not at all.
 
 pub mod audit;
+pub mod calls;
 pub mod cards;
 pub mod desk;
 pub mod ffi;
@@ -18,6 +19,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use calls::CALL;
 use cards::Card;
 use photos::{PHOTO, Photo};
 use replies::{REPLY, Reply};
@@ -193,11 +195,11 @@ impl Vault {
         Ok(Self(db))
     }
 
-    /// The message, photo, sticker, poll or plan at this place, if it is one from somebody else.
+    /// The message, photo, sticker, call, poll or plan at this place, if it is one from somebody else.
     fn ringing(&self, room: &str, n: i64, me: &str) -> Result<Option<Value>> {
         at_one_moment(&self.0, || {
             let line = self.newest(room, 1, "'gap'", "", false, &cards::all(&self.0, room)?, Some(n));
-            Ok(line?.pop().filter(|m| ["", PHOTO, STICKER, cards::POLL, cards::PLAN].contains(&m["kind"].as_str().unwrap_or("?")) && m["sender_id"] != me))
+            Ok(line?.pop().filter(|m| ["", PHOTO, STICKER, CALL, cards::POLL, cards::PLAN].contains(&m["kind"].as_str().unwrap_or("?")) && m["sender_id"] != me))
         })
     }
 
@@ -288,7 +290,7 @@ impl Vault {
         let mut found = at_one_moment(&self.0, || {
             let cards = cards::all(&self.0, room)?;
             reactions = replies::reactions(&self.0, room)?;
-            self.newest(room, limit.saturating_add(1), "'title_again', 'vote', 'react', 'unsend', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done'", "", true, &cards, None)
+            self.newest(room, limit.saturating_add(1), "'title_again', 'vote', 'react', 'unsend', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'call_end'", "", true, &cards, None)
         })?;
         let more = found.len() as i64 > limit;
         found.truncate(limit as usize);
@@ -306,7 +308,7 @@ impl Vault {
     /// What the list of chats shows: the last thing that somebody said or did.
     /// `me`: my own goodbye says nothing any more once I am back.
     pub fn last(&self, room: &str, me: &str) -> Result<Option<Value>> {
-        let without = "'title_again', 'vote', 'react', 'unsend', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'answer', 'shown', 'card_again', 'people', 'added', 'gap'";
+        let without = "'title_again', 'vote', 'react', 'unsend', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'answer', 'shown', 'card_again', 'people', 'added', 'gap', 'call_end'";
         at_one_moment(&self.0, || Ok(self.newest(room, 1, without, me, false, &cards::all(&self.0, room)?, None)?.pop()))
     }
 
@@ -346,7 +348,7 @@ impl Vault {
     }
 
     pub fn unread(&self, room: &str, me: &str, read: i64) -> Result<i64> {
-        Ok(self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq > ? AND kind IN ('', 'reply', 'photo', 'sticker', 'poll', 'plan') AND sender <> ?", params![room, read, me], |r| r.get(0))?)
+        Ok(self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq > ? AND kind IN ('', 'reply', 'photo', 'sticker', 'call', 'poll', 'plan') AND sender <> ?", params![room, read, me], |r| r.get(0))?)
     }
 
     /// `losses`: something without a line of its own gets one, `lost`, if messages are missing before it.
@@ -374,11 +376,12 @@ impl Vault {
                 let photo = if kind == PHOTO { Photo::read(&text) } else { None };
                 let sticker = if kind == STICKER { Sticker::read(&text) } else { None };
                 let reply = if kind == REPLY { Reply::read(&text) } else { None };
+                let call = if kind == CALL { self.call_line(room, seq, &sender, &text)? } else { None };
                 let (kind, text) = match (kind.as_str(), &photo) {
                     (PHOTO, None) => ("unknown".into(), String::new()),
-                    (PHOTO, _) => (kind, String::new()),
                     (STICKER, _) if sticker.is_none() => ("unknown".into(), String::new()),
-                    (STICKER, _) => (kind, String::new()),
+                    (CALL, _) if call.is_none() => ("unknown".into(), String::new()),
+                    (PHOTO | STICKER | CALL, _) => (kind, String::new()),
                     // For everything else it is a text like any other.
                     (REPLY, _) => reply.as_ref().map_or_else(|| ("unknown".into(), String::new()), |r| (String::new(), r.text.clone())),
                     _ => (kind, text),
@@ -388,7 +391,7 @@ impl Vault {
                 let again: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM wanted WHERE room = ? AND seq = ? AND state = 1)", params![room, seq], |r| r.get(0))?;
                 Ok(json!({
                     "hole": hole, "again": again, "seq": seq, "room_id": room, "sender_id": whole(sender)?, "client_id": whole(id)?, "body": whole(text)?,
-                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo, "sticker": sticker.map(|s| s.id), "reply": reply,
+                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo, "sticker": sticker.map(|s| s.id), "call": call, "reply": reply,
                 }))
             })
             .collect()
