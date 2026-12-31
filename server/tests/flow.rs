@@ -170,6 +170,17 @@ async fn the_invite_page_escapes_names_and_searches_are_limited() {
     assert!(html.contains("&lt;b&gt;") && !html.contains("<b>"));
     assert!(html.contains(&format!("musubi://i/{code}")));
 
+    // The codes of devices and bots are in the part of the link that is never sent here. Nothing on these pages may read it.
+    for path in ["d", "b"] {
+        let page = s.http.get(format!("http://{}/{path}", s.base)).send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        assert_eq!(page.headers()["referrer-policy"], "no-referrer");
+        assert!(page.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'none'"));
+        assert!(!page.text().await.unwrap().contains("<script"));
+    }
+    // No app is named unless the settings name one.
+    assert_eq!(s.http.get(format!("http://{}/.well-known/apple-app-site-association", s.base)).send().await.unwrap().status(), 404);
+
     let mut last = 0;
     for _ in 0..31 {
         last = s.call(&eve, Method::GET, "/v1/users/nobody", Value::Null).await.0;

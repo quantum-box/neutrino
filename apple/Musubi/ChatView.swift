@@ -136,6 +136,7 @@ struct ChatView: View {
         .modifier(DeleteBot(bot: deleting ? bot : nil) { deleting = false })
         // Makes way for an invite opened from outside the app.
         .onChange(of: store.openedInvite) { _, code in if code != nil { (sheet, opened) = (nil, nil) } }
+        .onChange(of: store.openedCode) { _, code in if code != nil { (sheet, opened) = (nil, nil) } }
         .sheet(item: $sheet) { sheet in
             Group {
                 switch sheet {
