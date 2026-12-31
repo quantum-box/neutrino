@@ -254,3 +254,5 @@ CREATE TABLE IF NOT EXISTS pushes (
 CREATE TABLE IF NOT EXISTS muted (user_id TEXT NOT NULL, room_id TEXT NOT NULL, PRIMARY KEY (user_id, room_id));
 -- How often each person has asked the AI, today and in the last minute they did.
 CREATE TABLE IF NOT EXISTS asked (user_id TEXT PRIMARY KEY, day INTEGER NOT NULL, minute INTEGER NOT NULL, in_minute INTEGER NOT NULL, in_day INTEGER NOT NULL);
+-- How many stickers each person has had drawn on that day.
+CREATE TABLE IF NOT EXISTS painted (user_id TEXT PRIMARY KEY, day INTEGER NOT NULL, n INTEGER NOT NULL);

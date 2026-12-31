@@ -83,6 +83,8 @@ pub fn quote(db: &Connection, room: &str, reply: &Reply) -> Result<Value> {
     ).optional()?;
     let Some((seq, kind, text)) = known else { return Ok(json!({ "to": reply.to, "of": reply.of, "seq": null, "kind": "unknown", "body": "" })) };
     let title = || serde_json::from_str::<Value>(&text).ok().and_then(|v| v["title"].as_str().map(String::from));
+    // The words on a sticker that somebody has made.
+    let name = if kind == "sticker" { title() } else { None };
     let (kind, body) = match kind.as_str() {
         "" => (kind, text),
         REPLY => (String::new(), Reply::read(&text).map(|r| r.text).unwrap_or_default()),
@@ -92,7 +94,7 @@ pub fn quote(db: &Connection, room: &str, reply: &Reply) -> Result<Value> {
         _ => ("unknown".into(), String::new()),
     };
     let short: String = body.chars().filter(|c| *c != '\0').take(MOST_QUOTED).collect();
-    Ok(json!({ "to": reply.to, "of": reply.of, "seq": seq, "kind": kind, "body": short }))
+    Ok(json!({ "to": reply.to, "of": reply.of, "seq": seq, "kind": kind, "body": short, "title": name }))
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]

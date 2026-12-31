@@ -184,6 +184,11 @@ struct AccountView: View {
                     }
                     .pickerStyle(.inline).labelsHidden()
                 }
+                if store.stickerAiAllowed {
+                    Section {
+                        Toggle("AI でスタンプを作る", isOn: .init(get: { store.stickerAiAllowed }, set: { store.stickerAiAllowed = $0 }))
+                    } footer: { Text("この端末での設定です。") }
+                }
                 #if os(iOS)
                 NoticeSettings()
                 #endif

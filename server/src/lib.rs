@@ -16,6 +16,7 @@ mod ledger;
 mod links;
 mod live;
 pub mod operators;
+mod painter;
 mod push;
 mod store;
 mod tasks;
@@ -31,6 +32,7 @@ pub use api::app;
 pub use calls::Calls;
 pub use signer::{Signer, Who};
 pub use files::Files;
+pub use painter::Painter;
 pub use push::{Apns, Fcm, Push, Sent, Service, Way};
 
 pub struct Inner {
@@ -46,6 +48,7 @@ pub struct Inner {
     pub push: Push,
     pub files: Files,
     pub calls: Calls,
+    pub painter: Painter,
     /// ID searches per person in the current minute, against trying many IDs.
     pub searches: Mutex<HashMap<String, (i64, u32)>>,
     /// The same for proofs from the public record of keys, and how many are made at once.
@@ -93,6 +96,7 @@ impl State {
             push,
             files: Files::Off,
             calls: Calls::new(clock::setting),
+            painter: Painter::new(clock::setting),
             searches: Mutex::default(),
             ledger_asks: Mutex::default(),
             ledger_waiting: Mutex::default(),
@@ -111,6 +115,12 @@ impl State {
     /// The same for how calls find their way. Only tests need another one than the settings say.
     pub fn with_calls(mut self, calls: Calls) -> Self {
         Arc::get_mut(&mut self.0).expect("nobody else has it yet").calls = calls;
+        self
+    }
+
+    /// And for who draws stickers.
+    pub fn with_painter(mut self, painter: Painter) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").painter = painter;
         self
     }
 

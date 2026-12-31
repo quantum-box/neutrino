@@ -671,6 +671,9 @@ private enum class AccountPart { Devices, Logins, Delete }
         Part("秘書", "この端末での設定です。") {
             Line("AI の秘書を使う", modifier = Modifier.toggleable(store.aiAllowed, role = Role.Switch) { if (it) consenting = true else store.aiAllowed = false }) { Switch(store.aiAllowed, null) }
         }
+        if (store.stickerAiAllowed) Part("スタンプ", "この端末での設定です。") {
+            Line("AI でスタンプを作る", modifier = Modifier.toggleable(true, role = Role.Switch) { store.allowStickerAi(false) }) { Switch(true, null) }
+        }
         BotSection()
         val friends = store.friends.filter { !it.isBot }
         if (friends.isNotEmpty()) Part("友だち") {

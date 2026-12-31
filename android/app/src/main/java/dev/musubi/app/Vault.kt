@@ -139,6 +139,20 @@ class Vault private constructor(val account: String, lock: Lock) {
     fun discard(id: String) { ask<_, Empty>("discard", mapOf("id" to id)) }
     fun draft(text: String, room: String) { ask<_, Empty>("draft", mapOf("room" to room, "text" to text)) }
 
+    @Serializable private class Stickers(val stickers: List<OwnSticker>)
+    @Serializable private class OfSticker(val id: String, val plain: Boolean)
+    @Serializable private class StickerPicture(val picture: String? = null)
+    @Serializable private class NewSticker(val id: String, val title: String, val picture: String, val plain: String?, val at: Long)
+    fun stickers(): List<OwnSticker> = ask<_, Stickers>("stickers", Empty()).stickers
+    /** [plain]: without the words, if that is known. */
+    fun sticker(id: String, plain: Boolean): ByteArray? = ask<_, StickerPicture>("sticker", OfSticker(id, plain)).picture?.let { Base64.decode(it, Base64.DEFAULT) }
+    /** The same picture again takes its own place. */
+    fun keepSticker(title: String, picture: ByteArray, plain: ByteArray?) {
+        val id = java.security.MessageDigest.getInstance("SHA-256").digest(picture).joinToString("") { "%02x".format(it) }
+        ask<_, Empty>("keep_sticker", NewSticker(id, title, picture.base64, plain?.base64, now()))
+    }
+    fun dropSticker(id: String) { ask<_, Empty>("drop_sticker", mapOf("id" to id)) }
+
     /** The encrypted chats in this file. */
     suspend fun talk(token: String?, person: String, device: String): Talk {
         val lock = Secrets.lock(account) ?: throw KeyError("vault")

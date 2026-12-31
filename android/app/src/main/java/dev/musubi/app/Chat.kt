@@ -322,6 +322,7 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
             else if (message.call != null) CallBubble(message, message.call, room, mine)
             else WithMenu(message, room, mine, canPost, open) { onMenu ->
                 if (message.photo != null) PhotoBubble(message, message.photo, mine, onMenu, view)
+                else if (message.drawn != null) DrawnBubble(message, message.drawn, mine, onMenu)
                 else if (message.sticker != null) StickerBubble(message, message.sticker, mine, onMenu)
                 else Said(message, mine, onMenu, show)
             }
@@ -416,6 +417,8 @@ private val reactions = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
             Quiet(message.createdAt.clock + if (message.again) "・あとから届きました" else "", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             if (canPost) choice("返信", Icons.AutoMirrored.Outlined.Reply) { store.reply(message) }
             if (message.isText) choice("コピー", Icons.Outlined.ContentCopy) { copyMessage(context, message.body) }
+            // It may be from another phone, or from before this one.
+            if (mine && message.drawn != null) choice("自分のスタンプに加える", Icons.Outlined.EmojiEmotions) { lasting.launch { store.keep(message) } }
             if (canPost && message.isText) {
                 choice("投票にする", Icons.Outlined.Poll) { open(ChatDialog.NewPoll(message.body)) }
                 choice("予定にする", Icons.Outlined.CalendarMonth) { open(ChatDialog.NewPlan(message.body)) }
@@ -540,7 +543,7 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     val tellsTyping = !room.isSecretary && room.members.none { it.isBot }
     var menu by remember { mutableStateOf(false) }
     var stickers by remember { mutableStateOf(false) }
-    if (stickers) StickerPicker({ stickers = false }) { store.send(it, room.id) }
+    if (stickers) StickerSheet(room) { stickers = false }
     val context = LocalContext.current.applicationContext
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { chosen ->
         // One by one: several large photos at once would take too much memory.

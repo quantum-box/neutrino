@@ -65,6 +65,9 @@ object Api {
     suspend fun bytes(method: String, path: String, token: String?, body: ByteArray?): ByteArray =
         answer(method, path, token, body?.toRequestBody("application/octet-stream".toMediaType()))
 
+    /** The same, for a question in JSON. */
+    suspend fun bytesFor(path: String, token: String?, question: String): ByteArray = answer("POST", path, token, question.toRequestBody(json))
+
     private suspend fun answer(method: String, path: String, token: String?, body: RequestBody?): ByteArray {
         val call = client.newCall(request(path, token).method(method, body).build())
         val (status, bytes) = suspendCancellableCoroutine { done ->

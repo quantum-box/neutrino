@@ -263,3 +263,30 @@ fn one_bad_page_costs_one_long_text() {
     // that leads to a table cost everything in it, and so do those with the names of the tables.
     assert!(most_queued >= pages - 6 && most_drafts >= pages - 6 && most_messages >= pages - 5, "{most_queued} {most_drafts} {most_messages} of {pages}");
 }
+
+/// Those that the person has made stay in the file, also when it has to be rescued.
+#[test]
+fn stickers_of_my_own_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old.db"), dir.path().join("new.db"));
+    let png = |n: u8| [b"\x89PNG\r\n\x1a\n", &[n; 40][..]].concat();
+    let v = open(&old);
+    v.keep_sticker("a", "ねむい", &png(1), Some(&png(2)), 5).unwrap();
+    v.keep_sticker("b", "", &png(3), None, 5).unwrap();
+    for (title, picture, plain) in [("あ".repeat(21), png(1), None), ("a\nb".into(), png(1), None), ("".into(), b"\xff\xd8\xff".to_vec(), None), ("".into(), png(1), Some(vec![1])), ("".into(), png(1).repeat(60_000), None)] {
+        assert!(v.keep_sticker("c", &title, &picture, plain.as_deref(), 6).is_err());
+    }
+    let look = |v: &Vault| {
+        let names: Vec<_> = v.stickers().unwrap().into_iter().map(|k| (k.id, k.title)).collect();
+        let picture = |id, plain| v.sticker(id, plain).unwrap().map(|p| p.to_vec());
+        (names, picture("a", false), picture("a", true), picture("b", true), picture("c", false))
+    };
+    let all = (vec![("b".into(), "".into()), ("a".into(), "ねむい".into())], Some(png(1)), Some(png(2)), Some(png(3)), None);
+    assert_eq!(look(&v), all);
+    drop(v);
+    let mut v = open(&new);
+    v.salvage(&old, &KEY).unwrap();
+    assert_eq!(look(&v), all);
+    v.drop_sticker("b").unwrap();
+    assert_eq!(v.stickers().unwrap().len(), 1);
+}
