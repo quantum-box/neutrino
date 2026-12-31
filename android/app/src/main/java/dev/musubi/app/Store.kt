@@ -412,7 +412,7 @@ class Store {
         friends = emptyList(); requests = emptyList(); joined = emptyList(); rooms = emptyList()
         chats = emptyMap(); keptPlans = emptyMap(); keptTasks = emptyMap(); listed = emptyList(); waitingFor = emptyMap(); seen = emptyMap()
         told.clear(); written.clear(); namedDesk = null
-        messages = emptyMap(); outgoing = emptyList(); photos = emptyList(); typing = emptyMap(); drafts = emptyMap()
+        messages = emptyMap(); replying = emptyMap(); jump = null; outgoing = emptyList(); photos = emptyList(); typing = emptyMap(); drafts = emptyMap()
         savedDrafts = emptyMap(); shown.clear(); hasEarlier = emptySet()
     }
 
@@ -1215,14 +1215,21 @@ class Store {
     /** Puts what the vault has on screen. */
     private fun show(roomId: String) {
         val vault = vault ?: return
-        val page = maybe { vault.page(roomId, shown[roomId] ?: 50) } ?: return checkVault()
+        put(roomId, maybe { vault.page(roomId, shown[roomId] ?: 50) } ?: return checkVault())
+    }
+
+    private fun put(roomId: String, page: Vault.Page) {
         messages = messages + (roomId to page.messages)
+        // Nobody answers what was taken back meanwhile.
+        replying[roomId]?.let { about -> if (page.messages.any { it.id == about.id && it.kind == "unsent" }) replying = replying - roomId }
         hasEarlier = if (page.more) hasEarlier + roomId else hasEarlier - roomId
     }
 
     fun open(roomId: String?) {
         openRoom = roomId
         if (roomId == null) return
+        // Back to where I stopped reading, unless that is very far.
+        room(roomId)?.unread?.let { if (it > 30) shown[roomId] = maxOf(shown[roomId] ?: 50, minOf(it, 500) + 20) }
         show(roomId)
         // Otherwise it is marked once everything new has arrived.
         if (online && ready && !syncing) scope.launch { markRead(roomId) }
@@ -1232,6 +1239,31 @@ class Store {
         shown[roomId] = (shown[roomId] ?: 50) + 100
         show(roomId)
     }
+
+    /** Whether a message is on screen now, or could be brought there. */
+    fun reach(roomId: String, seq: Long): Boolean {
+        if (messages[roomId]?.any { it.seq == seq } == true) return true
+        val page = maybe { (vault ?: return false).page(roomId, shown[roomId] ?: 50, seq) } ?: return false.also { checkVault() }
+        shown[roomId] = maxOf(50, page.messages.size)
+        put(roomId, page)
+        return page.messages.any { it.seq == seq }
+    }
+
+    /** What a chat should show as soon as it is open. */
+    class Jump(val room: String, val seq: Long)
+    var jump: Jump? by mutableStateOf(null)
+
+    /** Looks on this device alone: the server cannot read any of it. */
+    suspend fun search(words: String): List<Hit> {
+        val vault = vault ?: return emptyList()
+        val without = listOfNotNull(desk?.id)
+        val hits = withContext(Dispatchers.IO) { maybe { vault.search(words, without) } }
+        if (hits == null) checkVault()
+        return hits.orEmpty().filter { room(it.roomId) != null }
+    }
+
+    /** Everything that came while the app was closed is here. */
+    val isCaughtUp: Boolean get() = synced && !catchingUp
 
     /** Fetches everything new in all chats and opens it. */
     private suspend fun sync() {
@@ -1417,9 +1449,32 @@ class Store {
 
     // Talking
 
+    /** What I am writing an answer to, by room. */
+    var replying: Map<String, Message> by mutableStateOf(emptyMap())
+        private set
+    fun reply(message: Message) { replying = replying + (message.roomId to message) }
+    fun stopReplying(roomId: String) { replying = replying - roomId }
+
+    /** What was typed, as an answer if it is one. */
+    fun say(text: String, roomId: String) {
+        val about = replying[roomId]
+        if (send(if (about == null) text else plain.encodeToString(NewReply(about.clientId, about.senderId, text)), roomId, if (about == null) "" else NewReply.KIND)) stopReplying(roomId)
+    }
+
+    @Serializable private class React(val to: String, val of: String, val emoji: String?)
+    /** `null` takes the last one back. */
+    suspend fun react(emoji: String?, message: Message) = attempt { post("react", React(message.clientId, message.senderId, emoji), message.roomId) }
+
+    /** Erases it on every device that hears of it. */
+    suspend fun unsend(message: Message) = attempt {
+        post("unsend", mapOf("to" to message.clientId), message.roomId)
+        // Without its key nobody can open the photo any more. The server need not keep it either.
+        message.photo?.let { photo -> maybe { Api.call<Empty>("DELETE", "/v1/mls/rooms/${message.roomId}/files/${photo.file}", token) } }
+    }
+
     /** Kept on this device before anything else, so that it cannot get lost on the way. */
-    fun send(body: String, roomId: String, kind: String = "") {
-        if (roomId == desk?.id && body.points > MOST_ASKED) { error = TOO_LONG; return }
+    fun send(body: String, roomId: String, kind: String = ""): Boolean {
+        if (roomId == desk?.id && body.points > MOST_ASKED) { error = TOO_LONG; return false }
         val item = Outgoing(UUID.randomUUID().toString(), roomId, body, now(), kind = kind)
         try {
             openVault()
@@ -1427,15 +1482,16 @@ class Store {
         } catch (e: Exception) {
             checkVault()
             error = e.message
-            return
+            return false
         }
         outgoing = outgoing + item
-        if (kind.isEmpty()) {
+        if (kind != Sticker.KIND) {
             savedDrafts = savedDrafts - roomId
             drafts = drafts - roomId
         }
         scope.launch { flush() }
         scope.launch { Reminders.askOnce() }
+        return true
     }
 
     /** Whatever is being written stays there. */
@@ -2041,6 +2097,7 @@ class Store {
             "" -> message.body
             "photo" -> "写真"
             Sticker.KIND -> message.sticker?.let { Sticker.words(it) } ?: "スタンプ"
+            "unsent" -> "${who}がメッセージの送信を取り消しました"
             "shown" -> {
                 val count = maybe { plain.decodeFromString<Map<String, Int>>(message.body)["count"] }
                 "${who}が、このトークの会話${count?.let { "${it}件" } ?: ""}を AI に渡しました"
