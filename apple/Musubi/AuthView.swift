@@ -167,6 +167,7 @@ struct Proof: View {
                 Problem(text: problem)
                 if hasPhone { BigButton(title: "確認コードを受け取る", busy: busy, disabled: phone.isEmpty, action: send) }
                 if methods?.apple == true, !phoneOnly { apple }
+                if !hasPhone, methods?.apple != true { Text("このサーバーでは、まだこの端末からログインできません。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
         .task { if !phoneOnly { await ask() } }
@@ -246,7 +247,8 @@ private struct NewAccount: View {
             TextField("名前", text: $name).autocorrectionDisabled()
                 .focused($focus, equals: .name).submitLabel(.next).onSubmit { focus = .handle }.modifier(FieldStyle())
             if isLong { note("30文字までにしてください。", isWrong: true) }
-            TextField("ID", text: .init(get: { handle }, set: { handle = Handle.typed($0) }), prompt: Text("ID（例: hanako_24）"))
+            TextField("ID", text: $handle, prompt: Text("ID（例: hanako_24）"))
+                .onChange(of: handle) { handle = Handle.typed(handle) }
                 .focused($focus, equals: .handle).submitLabel(.done)
                 .autocorrectionDisabled()
                 #if os(iOS)
