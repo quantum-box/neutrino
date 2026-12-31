@@ -29,7 +29,7 @@ import kotlinx.serialization.json.jsonObject
 class Glance(private val session: Session) {
     sealed interface Answer {
         /** [group]: the name of the chat, if it is one of several people. */
-        data class Words(val who: String, val group: String?, val body: String, val at: Long) : Answer
+        data class Words(val who: String, val group: String?, val body: String, val at: Long, val call: CallLine? = null, /** Somebody calls at this moment. */ val rings: Boolean = false) : Answer
         /** I have read it already. */
         data object Known : Answer
         /** Something came, and that is all there is to say. */
@@ -66,11 +66,12 @@ class Glance(private val session: Session) {
             if (message == null || room == null || message.seq != note.n || message.senderId in home.doubtful.orEmpty() || room.id in home.doubtful.orEmpty()) return Answer.Nothing
             val isGroup = room.kind == "group"
             val sender = (home.friends + room.members + if (isGroup) home.seen.orEmpty() else emptyList()).firstOrNull { it.id == message.senderId } ?: return Answer.Nothing
-            var body = message.card?.let { (if (it.isPlan) "予定: " else "投票: ") + it.title } ?: if (message.photo != null) "写真" else message.sticker?.let { Sticker.words(it) } ?: message.body
+            var body = message.card?.let { (if (it.isPlan) "予定: " else "投票: ") + it.title } ?: if (message.photo != null) "写真" else message.sticker?.let { Sticker.words(it) } ?: message.call?.text(false) ?: message.body
             if (body.isEmpty()) return Answer.Nothing
             // The server can hold a notification back, so an old message must not look like a new one.
             if (now - message.createdAt > 3_600_000) body = "（${message.createdAt.day} ${message.createdAt.clock}）$body"
-            return Answer.Words(sender.name, if (isGroup) title?.ifEmpty { null } ?: room.name(home.me.id) else null, body.take(1000), message.createdAt)
+            return Answer.Words(sender.name, if (isGroup) title?.ifEmpty { null } ?: room.name(home.me.id) else null, body.take(1000), message.createdAt, message.call,
+                rings = message.call != null && message.call.how == null && now - message.createdAt < 45_000)
         }
     }
 }

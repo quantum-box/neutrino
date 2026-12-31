@@ -39,14 +39,17 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>友だちや新しい端末の QR コードを読み取るために使います。</string>
+	<string>友だちや新しい端末の QR コードを読み取るためと、ビデオ通話で顔を映すために使います。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>端末の追加や復元コードの表示を、本人だけができるようにするために使います。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>友だちとの通話で、声を届けるために使います。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>トークの写真を、写真アプリに保存するために使います。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

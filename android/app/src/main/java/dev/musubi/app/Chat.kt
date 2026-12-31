@@ -128,6 +128,7 @@ import kotlinx.coroutines.launch
     var dialog: ChatDialog? by remember { mutableStateOf(null) }
     val isWithBot = !room.isSecretary && room.members.any { it.isBot }
     Page(room.name(store.me?.id ?: ""), { nav.back() }, actions = {
+        if (canCall(room, store)) CallButtons(room)
         if (!room.isSecretary) IconButton({ nav.open(Screen.ChatInfo(room.id)) }) {
             if (room.kind == "group") Icon(Icons.Outlined.Group, "メンバー") else Icon(Icons.Outlined.Info, "トークの情報")
         }
@@ -257,6 +258,7 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
             else if (message.answer != null) AnswerView(message, room)
             else if (message.photo != null) PhotoBubble(message, message.photo, mine, view)
             else if (message.sticker != null) StickerBubble(message, message.sticker, mine)
+            else if (message.call != null) CallBubble(message, message.call, room, mine)
             else Said(message, room, mine, canPost, open)
             // It failed, or the app was closed, or this was written on another device.
             if (room.isSecretary && store.thinking == null && store.online && store.isUnanswered(message))

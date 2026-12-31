@@ -17,6 +17,8 @@ struct MusubiApp: App {
         #if os(macOS)
         // One window: the open chat and the connection belong to it.
         Window(appName, id: "main") { root }.defaultSize(width: 960, height: 680)
+        Window("通話", id: "call") { CallView().frame(minWidth: 420, minHeight: 560) }
+            .defaultSize(width: 480, height: 680).defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled)
         #else
         WindowGroup { root }
         #endif

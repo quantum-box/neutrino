@@ -12,6 +12,9 @@ settings:
   "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../vault/target/aarch64-apple-ios-sim/release
   "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../vault/target/aarch64-apple-ios/release
   "LIBRARY_SEARCH_PATHS[sdk=macosx*]": $(SRCROOT)/../vault/target/aarch64-apple-darwin/release
+packages:
+  # Calls from one device to the other. Built from Google's source, as there is no official package.
+  WebRTC: { url: https://github.com/stasel/WebRTC, exactVersion: 159.0.0 }
 targets:
   Musubi:
     type: application
@@ -20,6 +23,7 @@ targets:
     sources: [Musubi]
     dependencies:
       - { target: MusubiNotify, platformFilter: iOS }
+      - { package: WebRTC }
     info:
       path: Musubi/Info.plist
       properties:
@@ -30,12 +34,13 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSCameraUsageDescription: 友だちや新しい端末の QR コードを読み取るために使います。
+        NSCameraUsageDescription: 友だちや新しい端末の QR コードを読み取るためと、ビデオ通話で顔を映すために使います。
+        NSMicrophoneUsageDescription: 友だちとの通話で、声を届けるために使います。
         NSFaceIDUsageDescription: 端末の追加や復元コードの表示を、本人だけができるようにするために使います。
         # Asked for when a photo is saved from the share sheet.
         NSPhotoLibraryAddUsageDescription: トークの写真を、写真アプリに保存するために使います。
-        # To take a notification away once it was read on another device.
-        UIBackgroundModes: [remote-notification]
+        # To take a notification away once it was read on another device, and to go on with a call.
+        UIBackgroundModes: [remote-notification, audio]
         # Opened by the invite page that the server shows.
         CFBundleURLTypes: [{ CFBundleURLName: com.quantumbox.neutrino, CFBundleURLSchemes: [musubi] }]
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
@@ -46,6 +51,10 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
+        # Calls: others connect to this Mac directly.
+        com.apple.security.network.server: true
+        com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.quantumbox.neutrino
       CHAT_SERVER: ""

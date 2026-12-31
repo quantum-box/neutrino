@@ -60,6 +60,23 @@ class NoticeTest {
         assertNull(Outgoing("o", "a-b", "{\"id\":\"thanks\"}", now).sticker)
     }
 
+    @Test fun aCallRingsOnlyWhileSomebodyIsCalling() {
+        fun told(call: CallLine, at: Long = now) = Glance.words(note("a-b", 5), said(5, at = at).copy(kind = "call", body = "", call = call), null, home, now + 1000) as Glance.Answer.Words
+        assert(told(CallLine(true)).rings && told(CallLine(true)).body == "ビデオ通話の着信")
+        assert(!told(CallLine(true), now - 60_000).rings)
+        val over = told(CallLine(false, CallLine.How.Cancelled))
+        assertEquals(false to "不在着信（音声通話）", over.rings to over.body)
+    }
+
+    @Test fun whatTheChatSaysAboutACall() {
+        val read = snake.decodeFromString<CallLine>("""{"video":true,"how":"answered","secs":3725}""")
+        assertEquals("ビデオ通話 1:02:05", read.text(true))
+        assertEquals(CallLine(false), snake.decodeFromString<CallLine>("""{"video":false,"how":null,"secs":0}"""))
+        // Whoever called does not learn that it was declined.
+        assertEquals(CallLine(false, CallLine.How.Missed).text(true), CallLine(false, CallLine.How.Declined).text(true))
+        assertEquals("音声通話 0:09", CallLine(false, CallLine.How.Answered, 9).text(false))
+    }
+
     @Test fun aLaterAnswerTakesThePlaceOfTheFixedText() {
         val fixed = Push.Line(5, came = 1)
         val words = Push.Line(5, "はる", "駅に着いたよ", 1, 1)

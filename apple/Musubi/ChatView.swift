@@ -108,6 +108,7 @@ struct ChatView: View {
                     }
                 }
             } else if room.kind == "direct" {
+                ToolbarItemGroup(placement: .primaryAction) { CallButtons(room: room) }
                 ToolbarItem(placement: .primaryAction) {
                     Menu("その他", systemImage: "ellipsis") {
                         #if os(iOS)
@@ -234,6 +235,8 @@ struct ChatView: View {
             PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }
         } else if let sticker = message.sticker {
             StickerBubble(message: message, id: sticker, mine: mine)
+        } else if let call = message.call {
+            CallBubble(message: message, call: call, room: room, mine: mine)
         } else {
             bubble(message, mine: mine)
         }
