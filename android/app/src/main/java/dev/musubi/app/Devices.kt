@@ -646,7 +646,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         null -> {}
     }
     FormPage("アカウント", { nav.back() }) {
-        Part(footer = "友だちに「確認番号」を聞かれたときは、この番号を電話で伝えると、本人だと確かめてもらえます。") {
+        Part(footer = if (store.mine == null) null else "友だちに「確認番号」を聞かれたときは、この番号を電話で伝えると、本人だと確かめてもらえます。") {
             Fact("名前", store.me?.name ?: "")
             Fact("ID", "@${store.me?.handle ?: ""}")
             store.mine?.let { Fact("確認番号", it.number) }
@@ -720,6 +720,8 @@ private enum class AccountPart { Devices, Logins, Delete }
     val work = rememberLasting()
     var changing by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
+    var hasPhone by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { try { hasPhone = Api.call<SignInMethods>("GET", "/v1/methods", null).phone } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     val phone = store.keys?.phone
     BackHandler { onBack() }
     LaunchedEffect(Unit) { try { store.loadKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
@@ -727,7 +729,10 @@ private enum class AccountPart { Devices, Logins, Delete }
         Part(footer = "新しい端末でログインするときの本人確認に使います。") { 
             Fact("電話番号", phone ?: "なし")
             if (store.keys?.google == true) Fact("Google アカウント", "使えます")
+            if (store.keys?.apple == true) Fact("Apple Account", "iPhone や Mac で使えます")
         }
+        // Without SMS, nobody could finish what this begins.
+        if (!hasPhone) return@FormPage Text("電話番号でのログインは、まだ使えません。", color = LocalColors.current.quiet)
         Text(if (phone == null) "番号を登録" else "番号を変える", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         if (changing) PhoneProof("新しい番号を確かめます。") { ticket ->
             lasting.async { store.addLogin(ticket) }.await()

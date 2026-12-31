@@ -12,6 +12,7 @@ struct ChatView: View {
 
     @State private var sheet: Sheet?
     @State private var deleting = false
+    @State private var parting = false
     @State private var choosing = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var opened: Message?
@@ -36,6 +37,7 @@ struct ChatView: View {
 
     private var me: String { store.me?.id ?? "" }
     private var bot: User? { room.isSecretary ? nil : room.members.first(where: \.isBot) }
+    private var friend: User? { room.kind == "direct" ? store.friends.first { friend in !friend.isBot && room.members.contains { $0.id == friend.id } } : nil }
     private var messages: [Message] {
         // Between two people, who is there goes without saying.
         (store.messages[room.id] ?? []).filter { room.kind == "group" || !["people", "added"].contains($0.kind) }
@@ -168,6 +170,7 @@ struct ChatView: View {
                             if store.bots.contains(bot) { Button("このボットを削除", systemImage: "trash", role: .destructive) { deleting = true } }
                         } else {
                             Button("通報", systemImage: "exclamationmark.bubble") { sheet = .report }
+                            if friend != nil { Button("友だちから外す", systemImage: "person.badge.minus", role: .destructive) { parting = true } }
                         }
                     }
                 }
@@ -189,6 +192,7 @@ struct ChatView: View {
             Button("やめる", role: .cancel) {}
         } message: { _ in Text("相手の画面からも消え、取り消したことが表示されます。もう読まれたり、コピーされたりしているかもしれません。") }
         .modifier(DeleteBot(bot: deleting ? bot : nil) { deleting = false })
+        .modifier(Unfriend(friend: friend, isAsking: $parting))
         // Makes way for an invite opened from outside the app.
         .onChange(of: store.openedInvite) { _, code in if code != nil { (sheet, opened) = (nil, nil) } }
         .onChange(of: store.openedCode) { _, code in if code != nil { (sheet, opened) = (nil, nil) } }
@@ -510,6 +514,20 @@ private enum Emoji {
         return image
     }
     @MainActor private static var drawn: [String: Image] = [:]
+}
+
+/// Asks first, then ends the friendship.
+private struct Unfriend: ViewModifier {
+    @Environment(Store.self) private var store
+    let friend: User?
+    @Binding var isAsking: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("\(friend?.name ?? "")さんを友だちから外しますか？", isPresented: $isAsking, presenting: friend) { friend in
+            Button("外す", role: .destructive) { Task { await store.attempt { try await store.remove(friend) } } }
+            Button("キャンセル", role: .cancel) {}
+        } message: { _ in Text("お互いにメッセージを送れなくなります。これまでの会話は残ります。") }
+    }
 }
 
 /// Who said what is answered, and the beginning of it.

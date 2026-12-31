@@ -33,6 +33,8 @@ final class Store {
     /// Who is typing, by room, with the time it stops being shown.
     private(set) var typing: [String: (user: String, until: Date)] = [:]
     private(set) var online = true
+    /// Since when there has been no connection, if there is none now.
+    private(set) var brokenAt = Date.now
     var error: String?
     /// The invite link that opened the app, kept through sign-up until it is shown.
     var openedInvite: Invite.Code?
@@ -971,7 +973,7 @@ final class Store {
     func stayConnected() async {
         var wait = 1.0
         // Nothing goes out before this has looked at what has arrived.
-        online = false
+        (online, brokenAt) = (false, .now)
         // What came with notifications is here already, also without a connection.
         if synced, talk?.isStopped == false { try? await reload() }
         while !Task.isCancelled, let token {
@@ -1018,7 +1020,10 @@ final class Store {
                 task.cancel()
             }
             // Another run may have taken over already.
-            if socket === task { online = false }
+            if socket === task {
+                if online { brokenAt = .now }
+                online = false
+            }
             if Task.isCancelled || self.token == nil { break }
             try? await Task.sleep(for: .seconds(wait))
             wait = min(wait * 2, 20)
@@ -1795,7 +1800,17 @@ final class Store {
         Task { await sendPhotos() }
     }
 
-    func discard(_ item: SendingPhoto) { photos.removeAll { $0.id == item.id } }
+    func discard(_ item: SendingPhoto) {
+        guard let last = photos.first(where: { $0.id == item.id }) else { return }
+        photos.removeAll { $0.id == item.id }
+        Task { await takeBack(last) }
+    }
+
+    /// Nobody will ever ask for its file. Once its message was tried, that may have arrived after all, and then it is needed.
+    private func takeBack(_ item: SendingPhoto) async {
+        guard let sealed = item.sealed, item.tries.isEmpty else { return }
+        let _: Empty? = try? await API.call("DELETE", "/v1/mls/rooms/\(item.roomId)/files/\(sealed.photo.file)", token: token)
+    }
 
     private func change(_ id: String, _ work: (inout SendingPhoto) -> Void) {
         if let at = photos.firstIndex(where: { $0.id == id }) { work(&photos[at]) }
@@ -1830,7 +1845,11 @@ final class Store {
             change(item.id) { $0.isAtServer = true }
         }
         // Taken back, or signed out, in the meantime.
-        guard photos.contains(where: { $0.id == item.id }) else { return }
+        guard photos.contains(where: { $0.id == item.id }) else {
+            var gone = item
+            gone.sealed = sealed
+            return await takeBack(gone)
+        }
         let tries = item.tries + [UUID().uuidString]
         change(item.id) { $0.tries = tries }
         await Task.detached { Photos.keep(sealed.sealed, as: sealed.photo.file) }.value

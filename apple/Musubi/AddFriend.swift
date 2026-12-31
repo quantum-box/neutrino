@@ -312,7 +312,7 @@ struct MembersView: View {
                                 row(member)
                             } else {
                                 NavigationLink { LookUpView(source: .id(member.handle)) { dismiss(); open($0) } } label: { row(member) }
-                                Menu("その他", systemImage: "ellipsis") {
+                                Menu("\(member.name)さんのその他の操作", systemImage: "ellipsis") {
                                     Button("グループから外す", systemImage: "person.badge.minus", role: .destructive) { removing = member }
                                 }
                                 .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!usable && !isInDoubt(member))
@@ -336,7 +336,7 @@ struct MembersView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("メンバー")
+            .navigationTitle("グループ")
             .inlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
             .confirmationDialog("\(removing?.name ?? "")さんをグループから外しますか？", isPresented: .init(
@@ -505,7 +505,7 @@ struct PersonView: View {
             .padding(24)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle("友だちを追加")
+        .navigationTitle(status == .friends ? "友だち" : "友だちを追加")
         .inlineTitle()
     }
 

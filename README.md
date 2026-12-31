@@ -188,11 +188,9 @@ SMS=log OPERATORS_BIND=127.0.0.1:8788 cargo run    # http://127.0.0.1:8788
 
 - 本物の Android と iPhone での通知の確認。Android の手順は `docs/android-push.md`
 - SMS で確認コードを送ること。今は開発用にログへ出すだけ
-- 送るのをやめた写真を、サーバーから消すこと（送信を取り消した写真は消える）
 - 台帳に署名するサーバーの鍵を、アプリに埋め込むこと
 - タイムライン
 - グループの通話、画面の共有
 - iPhone でアプリを閉じているときの着信。開いている間だけ鳴る。通知の登録と、着信専用の通知（PushKit と CallKit）が要る
-- 招待リンクから直接アプリを開くこと（Universal Links と App Links）
 
 暗号化の設計と分かっている限界は `docs/encryption.md`、専門家に見てほしい点は `docs/external-review.md` にあります。

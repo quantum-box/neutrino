@@ -70,6 +70,8 @@ private struct TalkView: View {
     /// What was said with these words, and what that was the answer to.
     @State private var hits: [Hit] = []
     @State private var searched = ""
+    /// Short breaks pass by themselves. A longer one is for the person to look into.
+    @State private var isCutOff = false
 
     enum Sheet: Hashable, Identifiable {
         case friend, group, account, devices, invite(Invite.Code), opened(OpenedCode)
@@ -85,6 +87,10 @@ private struct TalkView: View {
         NavigationSplitView {
             List(selection: $selection) {
                 if search.isEmpty {
+                    if isCutOff {
+                        Label("サーバーにつながりません。通信状況を確認してください。書いたメッセージは、つながってから送ります。", systemImage: "wifi.slash")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4).selectionDisabled()
+                    }
                     RestartNotice().selectionDisabled()
                     LeavingNotice().selectionDisabled()
                     LedgerNotice().selectionDisabled()
@@ -128,6 +134,11 @@ private struct TalkView: View {
             .listStyle(.plain)
             .overlay { empty }
             .searchable(text: $search, prompt: "検索")
+            .task(id: store.online ? nil : store.brokenAt) {
+                isCutOff = false
+                guard !store.online, (try? await Task.sleep(for: .seconds(10 + store.brokenAt.timeIntervalSinceNow))) != nil else { return }
+                isCutOff = true
+            }
             .task(id: search) {
                 let words = search.trimmingCharacters(in: .whitespaces)
                 if words.isEmpty { hits = [] } else {
@@ -314,10 +325,11 @@ private struct RequestRow: View {
         let anew = store.isAnew(user)
         PersonRow(user: user, note: anew ? "前と同じ ID の、新しいアカウントです。電話などで、本人に確かめてから承認してください。" : nil) {
             Button("承認") { if anew { asking = true } else { Task { await store.accept(user) } } }.buttonStyle(.borderedProminent).tint(theme.fill)
+                .accessibilityLabel("\(user.name)さんを承認")
                 .confirmationDialog("\(user.name)さん本人と話して確かめましたか？", isPresented: $asking, titleVisibility: .visible) {
                     Button("確かめたので承認する") { Task { await store.accept(user) } }
                 } message: { Text("名前と ID は、別の人でも同じにできます。このアプリのメッセージではなく、電話や対面で確かめてください。") }
-            Menu("その他", systemImage: "ellipsis") {
+            Menu("\(user.name)さんのその他の操作", systemImage: "ellipsis") {
                 Button("申請を断る", role: .destructive) { Task { await store.attempt { try await store.remove(user) } } }
             }
         }
@@ -336,9 +348,9 @@ private struct JoinedRow: View {
                 open()
                 Task { await store.seen(user) }
             }
-            .accessibilityLabel("トークを開く")
+            .accessibilityLabel("\(user.name)さんとのトークを開く")
             .buttonStyle(.bordered)
-            Menu("その他", systemImage: "ellipsis") {
+            Menu("\(user.name)さんのその他の操作", systemImage: "ellipsis") {
                 Button("このお知らせを消す") { Task { await store.seen(user) } }
                 Button("友だちから外す", role: .destructive) { Task { await store.attempt { try await store.remove(user) } } }
             }

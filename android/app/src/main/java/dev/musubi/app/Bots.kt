@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -45,7 +46,7 @@ import androidx.core.view.WindowCompat
     var removing: User? by remember { mutableStateOf(null) }
     var adding by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Text("ボット", Modifier.semantics { heading() }, LocalColors.current.accent, style = MaterialTheme.typography.titleSmall)
+        Text("ボット", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         for (bot in store.bots) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(bot.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             TextButton({ removing = bot }, Modifier.semantics { contentDescription = "${bot.name}を削除" }) { Text("削除", color = MaterialTheme.colorScheme.error) }
