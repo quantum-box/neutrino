@@ -138,9 +138,9 @@ class Sticker(val id: String, val title: String, @param:DrawableRes val picture:
 @Composable internal fun StickerSheet(room: Room, onClose: () -> Unit) {
     val store = LocalStore.current
     // One that is being made shows again.
-    var making by remember { mutableStateOf(store.maker.isBusy || store.maker.drawn != null) }
+    var making by remember { mutableStateOf(store.maker.turns.isNotEmpty()) }
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = making)) {
-        if (making) StickerMakerPage { making = false } else StickerGrid(onClose, room) { making = true }
+        if (making) StickerMakerPage(room, onClose) { making = false } else StickerGrid(onClose, room) { making = true }
     }
 }
 

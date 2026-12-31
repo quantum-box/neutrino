@@ -87,13 +87,13 @@ class Picture private constructor(val jpeg: ByteArray, val width: Int, val heigh
         private const val MOST_BYTES = (4 shl 20) - (64 shl 10) - 4
 
         /** Where and when it was taken, and with what, stays behind: only the pixels are taken over. `null` if it cannot be read. */
-        suspend fun from(context: Context, uri: Uri): Picture? = withContext(Dispatchers.IO) {
+        suspend fun from(context: Context, uri: Uri, longest: Int = LONGEST_SIDE, most: Int = MOST_BYTES): Picture? = withContext(Dispatchers.IO) {
             try {
-                val image = decode(ImageDecoder.createSource(context.contentResolver, uri), LONGEST_SIDE)
+                val image = decode(ImageDecoder.createSource(context.contentResolver, uri), longest)
                 try {
                     listOf(80, 60, 40, 20).firstNotNullOfOrNull { quality ->
                         val out = ByteArrayOutputStream()
-                        if (image.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= MOST_BYTES) Picture(out.toByteArray(), image.width, image.height) else null
+                        if (image.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= most) Picture(out.toByteArray(), image.width, image.height) else null
                     }
                 } finally { image.recycle() }
             } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }

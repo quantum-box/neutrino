@@ -1,5 +1,6 @@
 import CoreText
 import ImageIO
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,7 +12,7 @@ enum Drawing {
     static let mostWords = 20
     static let mostWish = 300
     /// What the server takes to go by.
-    private static let mostModel = 700 << 10
+    static let mostModel = 700 << 10
 
     /// Whoever sent it chose these bytes, so only what every app here sends is looked at.
     static func decode(_ png: Data, longest: Int = side) -> CGImage? {
@@ -130,7 +131,25 @@ enum Drawing {
     }
 }
 
-/// One sticker on its way from a wish to my own ones. Lives as long as the app, so that closing the page loses nothing.
+/// Turns a wish into the words for the sticker, if it asks for any, and the rest, which is for the AI. Android has the same in StickerMaker.kt.
+func wordsIn(_ wish: String) -> (words: String?, rest: String) {
+    let all = wish.trimmingCharacters(in: .whitespacesAndNewlines)
+    let said = "[「『]([^「」『』]{1,20})[」』]", please = "(?:ください|下さい|ほしい|欲しい)?[、。！!]*"
+    func found(_ pattern: String, whole: Bool) -> (range: Range<String.Index>, words: String)? {
+        guard let regex = try? Regex(pattern, as: (Substring, Substring).self), let match = whole ? all.wholeMatch(of: regex) : all.firstMatch(of: regex) else { return nil }
+        return (match.range, match.output.1.trimmingCharacters(in: .whitespaces))
+    }
+    if found("((?:文字|言葉|セリフ)[はを]?\\s*(?:なし(?:で|にして)?|消して|取って|外して)\(please))", whole: true) != nil { return ("", "") }
+    // 「ねむい」にして
+    if let it = found("(?:文字|言葉|セリフ)?[はをに]?\\s*\(said)\\s*(?:[にでと](?:して|変えて|お願い(?:します)?)?)?\(please)", whole: true) { return (it.words, "") }
+    // 帽子をかぶせて、「ねむい」って入れて
+    guard let it = found("(?:(?:文字|言葉|セリフ)[はをに]?)?\\s*\(said)\\s*(?:と|って|という|の)?\\s*(?:文字|言葉|セリフ)?[もを]?\\s*(?:入れて|いれて|書いて|付けて|つけて)\(please)", whole: false) else { return (nil, all) }
+    var rest = all
+    rest.removeSubrange(it.range)
+    return (it.words, rest.trimmingCharacters(in: CharacterSet(charactersIn: " 　、。\n")))
+}
+
+/// A talk with the AI about one sticker. Lives as long as the app, so that closing the page loses nothing. Nothing of it is stored.
 @MainActor @Observable final class StickerMaker {
     enum Style: String, CaseIterable, Identifiable {
         case simple, anime, watercolor, pixel, plush
@@ -148,24 +167,51 @@ enum Drawing {
     /// `left`: how many more today.
     struct About: Decodable, Sendable { let on: Bool, left: Int }
     struct Wish: Encodable, Sendable { let wish: String, style: String?, from: String? }
+    /// Made small, and with nothing in it but the picture itself.
+    struct Added: Sendable { let jpeg: Data, shown: CGImage }
 
+    /// What came of a wish. `image`: without the words.
+    struct Drawn { let image: CGImage; var words: String, isKept = false }
+    struct Turn: Identifiable {
+        enum What {
+            /// From me.
+            case said(String, CGImage?)
+            case drawn(Drawn)
+            /// From the app itself. `kept`: it is one of mine now.
+            case told(String, isTrouble: Bool, kept: OwnSticker?)
+        }
+        let id = UUID()
+        var what: What
+    }
+
+    private(set) var turns: [Turn] = []
     var wish = ""
-    var words = ""
+    var photo: Added?
     var style: Style?
     /// One of mine whose character is to appear again.
     var base: OwnSticker?
-    /// What came of it, without words.
-    private(set) var drawn: CGImage?
     private(set) var isBusy = false
-    private(set) var problem: String?
     private(set) var about: About?
     @ObservationIgnored private var job: Task<Void, Never>?
+
+    /// The one that the next wish changes.
+    var current: (id: UUID, drawn: Drawn)? {
+        for turn in turns.reversed() { if case .drawn(let drawn) = turn.what { return (turn.id, drawn) } }
+        return nil
+    }
+    var canDraw: Bool { about?.on != false && about?.left != 0 }
+    var canAsk: Bool {
+        guard !isBusy, photo != nil || !wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if canDraw { return true }
+        let (words, rest) = wordsIn(wish)
+        return photo == nil && current != nil && words != nil && rest.isEmpty
+    }
 
     func forget() {
         job?.cancel()
         job = nil
-        (wish, words, style, base, drawn) = ("", "", nil, nil, nil)
-        (isBusy, problem, about) = (false, nil, nil)
+        (turns, wish, photo, style, base) = ([], "", nil, nil, nil)
+        (isBusy, about) = (false, nil)
     }
 
     func begin(from base: OwnSticker?) {
@@ -178,36 +224,62 @@ enum Drawing {
         if let now = try? await store.aboutStickers(), !Task.isCancelled { about = now }
     }
 
-    /// Anew, or with the picture that is there and what is to change about it.
-    func draw(_ store: Store) {
+    private func add(_ what: Turn.What) { turns.append(Turn(what: what)) }
+
+    func ask(_ store: Store) {
+        guard canAsk, store.stickerAiAllowed else { return }
         let asked = wish.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isBusy, !asked.isEmpty, store.stickerAiAllowed else { return }
-        (isBusy, problem) = (true, nil)
-        let (before, model, look) = (drawn, base.flatMap { store.picture(of: $0, plain: true) }, style)
+        let (before, added, look) = (current?.drawn, photo, style)
+        let (words, rest) = wordsIn(asked)
+        let model = added == nil && before == nil ? base.flatMap { store.picture(of: $0, plain: true) } : nil
+        add(.said(asked, added?.shown))
+        (wish, photo) = ("", nil)
+        // Words are put on here, so nobody has to be asked.
+        if let words, rest.isEmpty, added == nil, let before { return add(.drawn(Drawn(image: before.image, words: words))) }
+        isBusy = true
+        let old = before?.image
         job = Task {
             do {
-                let from = await Task.detached { (before.flatMap(Drawing.png) ?? model).map(Drawing.model) }.value
-                let png = try await store.draw(Wish(wish: asked, style: from == nil ? look?.rawValue : nil, from: from?.base64EncodedString()))
+                let from = await Task.detached { added?.jpeg ?? (old.flatMap(Drawing.png) ?? model).map(Drawing.model) }.value
+                let what = !rest.isEmpty ? rest : !asked.isEmpty ? asked : "この写真をスタンプにして"
+                let png = try await store.draw(Wish(wish: what, style: from == nil || added != nil ? look?.rawValue : nil, from: from?.base64EncodedString()))
                 guard let image = await Task.detached(operation: { Drawing.decode(png) }).value else { throw APIError(status: 1, text: "この絵は表示できませんでした。もう一度お試しください。") }
                 guard !Task.isCancelled else { return }
-                // From here on it says what to change.
-                (drawn, wish) = (image, "")
+                add(.drawn(Drawn(image: image, words: words ?? (added == nil ? before?.words : nil) ?? "")))
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
-                problem = error.localizedDescription
+                add(.told(error.localizedDescription, isTrouble: true, kept: nil))
+                // To try again, or in other words.
+                if wish.isEmpty, photo == nil { (wish, photo) = (asked, added) }
             }
             isBusy = false
             await self.look(store)
         }
     }
 
-    func keep(_ store: Store) async -> Bool {
-        guard let drawn else { return false }
-        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        let made = await Task.detached { (Drawing.sticker(drawn, words: text).flatMap(Drawing.png), Drawing.png(drawn)) }.value
-        guard let picture = made.0, store.keep(text, picture: picture, plain: made.1) else { return false }
-        begin(from: nil)
-        return true
+    private func change(_ id: UUID, _ work: (inout Drawn) -> Void) {
+        guard let at = turns.firstIndex(where: { $0.id == id }), case .drawn(var drawn) = turns[at].what else { return }
+        work(&drawn)
+        turns[at].what = .drawn(drawn)
+    }
+
+    func set(words: String) {
+        guard let now = current else { return }
+        change(now.id) { $0 = Drawn(image: $0.image, words: words.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    func goBack(to drawn: Drawn) {
+        add(.told("この絵に戻しました。", isTrouble: false, kept: nil))
+        add(.drawn(drawn))
+    }
+
+    func keep(_ store: Store) async {
+        guard let now = current else { return }
+        let (image, words) = (now.drawn.image, now.drawn.words)
+        let made = await Task.detached { (Drawing.sticker(image, words: words).flatMap(Drawing.png), Drawing.png(image)) }.value
+        guard let picture = made.0, store.keep(words, picture: picture, plain: made.1) else { return }
+        change(now.id) { $0.isKept = true }
+        add(.told("「自分のスタンプ」に加えました。続けて書くと、同じキャラでもう1枚作れます。", isTrouble: false, kept: store.stickers.first { $0.title == words }))
     }
 }
 
@@ -215,14 +287,31 @@ enum Drawing {
 
 struct StickerMakerPage: View {
     @Environment(Store.self) private var store
-    let done: () -> Void
+    let send: (OwnSticker) -> Void
+    @State private var leaving = false
+
+    private var maker: StickerMaker { store.maker }
 
     var body: some View {
         Group {
-            if store.stickerAiAllowed { Maker(maker: store.maker, done: done) } else { StickerConsent { store.stickerAiAllowed = true } }
+            if store.stickerAiAllowed {
+                MakerTalk(send: send)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { MakerInput(maker: maker) }
+                    .task { await maker.look(store) }
+            } else { StickerConsent { store.stickerAiAllowed = true } }
         }
         .navigationTitle("スタンプを作る")
         .inlineTitle()
+        .toolbar {
+            if !maker.turns.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("新しく作る") { if maker.isBusy || maker.current?.drawn.isKept == false { leaving = true } else { maker.begin(from: nil) } }
+                }
+            }
+        }
+        .confirmationDialog("新しく作りますか？", isPresented: $leaving, titleVisibility: .visible) {
+            Button("新しく作る", role: .destructive) { maker.begin(from: nil) }
+        } message: { Text("ここまでのやりとりと、まだ加えていない絵は消えます。") }
     }
 }
 
@@ -232,14 +321,15 @@ private struct StickerConsent: View {
 
     var body: some View {
         List {
-            Section { Text("どんな絵がいいかを言葉で書くと、AI がスタンプにします。") }
+            Section { Text("AI とチャットしながら、自分好みのスタンプを作れます。写真をもとにすることもできます。") }
             Section {
-                Label("どんな絵にするかを書いた文", systemImage: "text.bubble")
-                Label("もとにする絵（選んだときだけ）", systemImage: "photo")
-            } header: { Text("AI に渡るもの") } footer: { Text("トークの内容、あなたや友だちの名前、スタンプに入れる文字は渡しません。") }
+                Label("この画面で AI に書いた文", systemImage: "text.bubble")
+                Label("この画面で選んだ写真", systemImage: "photo")
+                Label("もとにするスタンプの絵", systemImage: "face.smiling")
+            } header: { Text("AI に渡るもの") } footer: { Text("友だちとのトークの内容や、名前は渡しません。写真は、撮影場所などの情報を落としてから渡します。") }
             Section {
                 Text("渡したものは、このアプリのサーバーを通って、AI を提供する米国の OpenAI 社に届きます。サーバーには残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
-                Text("13歳未満の方は使えません。")
+                Text("13歳未満の方は使えません。13歳未満の子どもが写った写真も使えません。ほかの人が写った写真は、その人に確かめてから使ってください。")
             }
             Section {
                 Button("同意して使う", action: agree).frame(maxWidth: .infinity)
@@ -248,57 +338,86 @@ private struct StickerConsent: View {
     }
 }
 
-private struct Maker: View {
+private struct FromAi: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(.horizontal, 14).padding(.vertical, 10).background(Color.received, in: .rect(cornerRadius: 18))
+    }
+}
+
+private struct MakerTalk: View {
     @Environment(Store.self) private var store
     @Environment(\.theme) private var theme
-    @Bindable var maker: StickerMaker
-    let done: () -> Void
-    @State private var preview: CGImage?
-    @State private var keeping = false
+    let send: (OwnSticker) -> Void
+    @State private var position = ScrollPosition(edge: .top)
 
-    private var canAsk: Bool {
-        !maker.isBusy && !maker.wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && maker.about?.on != false && maker.about?.left != 0
-    }
+    private var maker: StickerMaker { store.maker }
 
     var body: some View {
-        Form { if maker.drawn == nil { new } else { change } }
-            .formStyle(.grouped)
-            .task { await maker.look(store) }
-            .onChange(of: maker.words) { _, now in
-                if now.unicodeScalars.count > Drawing.mostWords { maker.words = String(String.UnicodeScalarView(now.unicodeScalars.prefix(Drawing.mostWords))) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                hello
+                ForEach(maker.turns) { row($0) }
+                if maker.isBusy {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        VStack(alignment: .leading) {
+                            Text("描いています…")
+                            Text("1分ほどかかることがあります。閉じても続きます。").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .modifier(FromAi()).accessibilityElement(children: .combine)
+                }
             }
-            .onChange(of: maker.wish) { _, now in
-                if now.unicodeScalars.count > Drawing.mostWish { maker.wish = String(String.UnicodeScalarView(now.unicodeScalars.prefix(Drawing.mostWish))) }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+        }
+        .scrollPosition($position)
+        .scrollDismissesKeyboard(.interactively)
+        .onAppear { if !maker.turns.isEmpty { position.scrollTo(edge: .bottom) } }
+        .onChange(of: maker.turns.count) { _, count in withAnimation { position.scrollTo(edge: count == 0 ? .top : .bottom) } }
     }
 
-    private func wish(_ title: String, _ example: String) -> some View {
-        TextField(title, text: $maker.wish, prompt: Text(example), axis: .vertical).lineLimit(2...5).labelsHidden().disabled(maker.isBusy)
-    }
-
-    @ViewBuilder private var left: some View {
-        if let about = maker.about {
-            Text(!about.on ? "このサーバーでは、まだ使えません。" : about.left == 0 ? "今日はもう作れません。明日の朝9時を過ぎると、また作れます。" : "今日はあと\(about.left)枚作れます。")
+    @ViewBuilder private func row(_ turn: StickerMaker.Turn) -> some View {
+        switch turn.what {
+        case .said(let text, let photo):
+            VStack(alignment: .trailing, spacing: 4) {
+                if let photo {
+                    Image(photo, scale: 1, label: Text("選んだ写真")).resizable().scaledToFill().frame(width: 140, height: 140).clipShape(.rect(cornerRadius: 18))
+                }
+                if !text.isEmpty {
+                    Text(text).foregroundStyle(theme.bubbleText).padding(.horizontal, 14).padding(.vertical, 8).background(theme.bubble, in: .rect(cornerRadius: 18))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 48)
+        case .drawn(let drawn):
+            DrawnTurn(drawn: drawn, isCurrent: turn.id == maker.current?.id)
+        case .told(let text, let isTrouble, let kept):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text).foregroundStyle(isTrouble ? AnyShapeStyle(.red) : AnyShapeStyle(.primary)).modifier(FromAi())
+                if let kept { Button("このトークに送る", systemImage: "paperplane") { send(kept) }.buttonStyle(.bordered) }
+            }
+            .padding(.trailing, 48)
         }
     }
 
-    private var busy: some View {
-        HStack(spacing: 12) {
-            ProgressView()
-            VStack(alignment: .leading) {
-                Text("描いています…")
-                Text("1分ほどかかることがあります。閉じても続きます。").font(.footnote).foregroundStyle(.secondary)
+    /// How it begins, with what can be chosen before the first picture.
+    @ViewBuilder private var hello: some View {
+        Text(maker.base == nil ? "どんなスタンプにしますか？ 思いついたまま書いてください。写真を送ってもらえれば、それをもとに描きます。" : "このキャラで、どんなスタンプにしますか？").modifier(FromAi())
+        if let base = maker.base { OwnStickerImage(sticker: base).frame(width: 120, height: 120) }
+        if maker.turns.isEmpty {
+            if maker.base == nil || maker.photo != nil {
+                Text("絵の雰囲気").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        look(nil)
+                        ForEach(StickerMaker.Style.allCases) { look($0) }
+                    }
+                    .padding(1)
+                }
+                .scrollIndicators(.hidden)
             }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private var new: some View {
-        Section("どんな絵？") {
-            wish("どんな絵？", maker.base == nil ? "例：ふとんで丸まる、眠そうな柴犬" : "例：手を振って、ありがとうと言っている")
-        }
-        if !store.stickers.isEmpty {
-            Section("同じキャラで作る") {
+            if !store.stickers.isEmpty {
+                Text("同じキャラで作る").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         choice(nil)
@@ -308,23 +427,22 @@ private struct Maker: View {
                     .padding(2)
                 }
                 .scrollIndicators(.hidden)
-                .disabled(maker.isBusy)
             }
         }
-        if maker.base == nil {
-            Section {
-                Picker("絵の雰囲気", selection: $maker.style) {
-                    Text("おまかせ").tag(StickerMaker.Style?.none)
-                    ForEach(StickerMaker.Style.allCases) { Text($0.name).tag(Optional($0)) }
-                }
-                .disabled(maker.isBusy)
-            }
+    }
+
+    private func look(_ style: StickerMaker.Style?) -> some View {
+        let isChosen = maker.style == style
+        return Button { maker.style = style } label: {
+            Text(style?.name ?? "おまかせ").font(.subheadline)
+                .foregroundStyle(isChosen ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .padding(.horizontal, 12).frame(minHeight: 36)
+                .background(isChosen ? AnyShapeStyle(theme.fill) : AnyShapeStyle(.clear), in: .capsule)
+                .overlay { Capsule().strokeBorder(.quaternary, lineWidth: isChosen ? 0 : 1) }
+                .contentShape(.capsule)
         }
-        Section {
-            if maker.isBusy { busy } else { Button("作る") { maker.draw(store) }.frame(maxWidth: .infinity).disabled(!canAsk) }
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) { Problem(text: maker.problem); left }
-        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 
     private func choice(_ sticker: OwnSticker?) -> some View {
@@ -340,40 +458,122 @@ private struct Maker: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
+}
 
-    private struct Shown: Equatable { let drawn: CGImage?, words: String }
+private struct DrawnTurn: View {
+    @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
+    let drawn: StickerMaker.Drawn, isCurrent: Bool
+    @State private var shown: CGImage?
+    @State private var keeping = false
+    @State private var writing = false
+    @State private var words = ""
 
-    @ViewBuilder private var change: some View {
-        Section {
-            ZStack {
-                if let preview { Image(decorative: preview, scale: 1).resizable().scaledToFit().opacity(maker.isBusy ? 0.3 : 1) }
-                if maker.isBusy { busy }
-            }
-            .frame(maxWidth: .infinity).frame(height: 200)
-            .accessibilityElement(children: maker.isBusy ? .contain : .ignore).accessibilityLabel(maker.isBusy ? "" : "できたスタンプ")
-            .task(id: Shown(drawn: maker.drawn, words: maker.words)) {
-                guard let drawn = maker.drawn else { return }
-                let words = maker.words
-                let made = await Task.detached { Drawing.sticker(drawn, words: words) }.value
-                if !Task.isCancelled { preview = made }
-            }
-            TextField("入れる文字（なくても可）", text: $maker.words)
-            Button("自分のスタンプに加える") {
-                keeping = true
-                Task {
-                    let isKept = await maker.keep(store)
-                    keeping = false
-                    if isKept { done() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack { if let shown { Image(decorative: shown, scale: 1).resizable().scaledToFit() } }
+                .frame(width: isCurrent ? 200 : 120, height: isCurrent ? 200 : 120)
+                .modifier(FromAi())
+                .accessibilityElement().accessibilityLabel("できたスタンプ" + (drawn.words.isEmpty ? "" : "、\(drawn.words)"))
+                .task(id: drawn.words) {
+                    let (image, words) = (drawn.image, drawn.words)
+                    let made = await Task.detached { Drawing.sticker(image, words: words) }.value
+                    if !Task.isCancelled { shown = made }
+                }
+            HStack(spacing: 12) {
+                if isCurrent {
+                    if !drawn.isKept {
+                        Button("スタンプに加える") {
+                            keeping = true
+                            Task { await store.maker.keep(store); keeping = false }
+                        }
+                        .buttonStyle(.borderedProminent).tint(theme.fill).disabled(keeping)
+                    }
+                    Button(drawn.words.isEmpty ? "文字を入れる" : "文字を変える") { (words, writing) = (drawn.words, true) }.buttonStyle(.borderless)
+                } else {
+                    Button("この絵に戻す") { store.maker.goBack(to: drawn) }.buttonStyle(.borderless)
                 }
             }
-            .frame(maxWidth: .infinity).disabled(maker.isBusy || keeping)
+            .disabled(store.maker.isBusy)
         }
-        Section {
-            wish("直したいところ", "例：もっと笑顔に、帽子をかぶせて")
-            Button("この絵を直す") { maker.draw(store) }.frame(maxWidth: .infinity).disabled(!canAsk)
-        } header: { Text("直したいところ") } footer: {
-            VStack(alignment: .leading, spacing: 6) { Problem(text: maker.problem); left }
+        .padding(.trailing, 48)
+        .alert("スタンプの文字", isPresented: $writing) {
+            TextField("入れる文字", text: $words)
+            Button("決定") { store.maker.set(words: String(String.UnicodeScalarView(words.unicodeScalars.prefix(Drawing.mostWords)))) }
+            Button("キャンセル", role: .cancel) {}
+        } message: { Text("\(Drawing.mostWords)文字まで。空にすると消えます。") }
+    }
+}
+
+private struct MakerInput: View {
+    @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
+    @Bindable var maker: StickerMaker
+    @State private var chosen: PhotosPickerItem?
+
+    private var ideas: [String] {
+        maker.current != nil ? ["もっと笑顔にして", "手を振っているところ", "帽子をかぶせて", "もっとシンプルに"] : ["ふとんで丸まる、眠そうな柴犬", "コーヒーを飲むペンギン", "旗を振って応援するうさぎ"]
+    }
+    private var note: String? {
+        maker.about.map { !$0.on ? "このサーバーでは、まだ使えません。" : $0.left == 0 ? "今日はもう作れません。明日の朝9時を過ぎると、また作れます。" : "今日はあと\($0.left)枚作れます。" }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !maker.isBusy, maker.wish.isEmpty, maker.photo == nil, maker.canDraw, maker.base == nil || maker.current != nil {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) { ForEach(ideas, id: \.self) { idea in Button(idea) { maker.wish = idea }.font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule) } }
+                        .padding(.horizontal, 16)
+                }
+                .scrollIndicators(.hidden)
+            }
+            if let photo = maker.photo {
+                HStack(spacing: 10) {
+                    Image(photo.shown, scale: 1, label: Text("選んだ写真")).resizable().scaledToFill().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 12))
+                    Text("送ると、OpenAI 社の AI に届きます。13歳未満の子どもが写った写真は使えません。").font(.footnote).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("写真を外す", systemImage: "xmark") { maker.photo = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .padding(.horizontal, 16)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                PhotosPicker(selection: $chosen, matching: .images) { Label("写真を選ぶ", systemImage: "photo") }
+                    .labelStyle(.iconOnly).font(.title3).buttonStyle(.plain).frame(width: 42, height: 42).contentShape(.rect)
+                    .disabled(maker.isBusy || !maker.canDraw)
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField(maker.current == nil ? "どんなスタンプ？" : "直したいところや、次の1枚", text: $maker.wish, axis: .vertical)
+                        .textFieldStyle(.plain).lineLimit(1...5).padding(.leading, 16).padding(.vertical, 10)
+                        #if os(macOS)
+                        .onSubmit { maker.ask(store) }
+                        #endif
+                    Button("送信", systemImage: "arrow.up.circle.fill") { maker.ask(store) }
+                        .labelStyle(.iconOnly).font(.title).buttonStyle(.plain)
+                        .symbolRenderingMode(.palette).foregroundStyle(.white, theme.fill)
+                        .frame(width: 44, height: 42).opacity(maker.canAsk ? 1 : 0).disabled(!maker.canAsk)
+                }
+                .background(.background, in: .rect(cornerRadius: 21))
+                .overlay { RoundedRectangle(cornerRadius: 21).stroke(.quaternary) }
+            }
+            .padding(.horizontal, 12)
+            if let note { Text(note).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20) }
         }
-        Section { Button("最初から作る") { maker.begin(from: nil) }.frame(maxWidth: .infinity).disabled(maker.isBusy) }
+        .padding(.vertical, 8)
+        .background(.bar)
+        .onChange(of: maker.wish) { _, now in
+            if now.unicodeScalars.count > Drawing.mostWish { maker.wish = String(String.UnicodeScalarView(now.unicodeScalars.prefix(Drawing.mostWish))) }
+        }
+        .onChange(of: chosen) { _, item in
+            guard let item else { return }
+            chosen = nil
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                let made = await Task.detached { () -> StickerMaker.Added? in
+                    guard let data, let picture = Picture(data, longest: 1024, most: Drawing.mostModel), let shown = Photos.decode(picture.jpeg, longest: 400) else { return nil }
+                    return StickerMaker.Added(jpeg: picture.jpeg, shown: shown)
+                }.value
+                if let made { maker.photo = made } else { store.error = "写真を読み込めませんでした。" }
+            }
+        }
     }
 }

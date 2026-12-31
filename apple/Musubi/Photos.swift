@@ -11,8 +11,8 @@ struct Picture: Sendable {
     static let mostBytes = (4 << 20) - (64 << 10) - 4
 
     /// Where and when it was taken, and with what, stays behind: only the pixels are taken over.
-    init?(_ data: Data) {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let small = Self.decode(source, longest: Self.longestSide),
+    init?(_ data: Data, longest: Int = Self.longestSide, most: Int = Self.mostBytes) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let small = Self.decode(source, longest: longest),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let canvas = CGContext(data: nil, width: small.width, height: small.height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return nil }
@@ -27,7 +27,7 @@ struct Picture: Sendable {
             guard let writer = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
             CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
             guard CGImageDestinationFinalize(writer) else { return nil }
-            if out.length <= Self.mostBytes {
+            if out.length <= most {
                 (jpeg, width, height) = (out as Data, image.width, image.height)
                 return
             }

@@ -1,5 +1,5 @@
 //! Stickers that people have drawn for them. The device sends a wish in words, and maybe a sticker of
-//! its owner's to go by, and gets one picture back. Neither is stored or logged here, and the painter,
+//! its owner's or a photo to go by, and gets one picture back. Neither is stored or logged here, and the painter,
 //! OpenAI, is not told who asks. The words on a sticker are put there by the device.
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ const MOST_PICTURE: usize = 8 << 20;
 /// The device waits for 60 seconds, as in assist.rs.
 const LONGEST: Duration = Duration::from_secs(55);
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const JPEG: &[u8] = b"\xff\xd8\xff";
 
 /// Whoever draws. Only there once somebody has set it up.
 pub struct Painter {
@@ -86,20 +87,25 @@ pub struct Wish {
     /// Up to the painter if there is none.
     #[serde(default)]
     style: Option<Style>,
-    /// A sticker to go by, as a PNG in base64: the same character again, or this one with a change.
+    /// A picture to go by, in base64. A PNG is a sticker: the same character again, or this one with a change. A JPEG is a photo.
     #[serde(default)]
     from: Option<String>,
 }
 
-fn prompt(wish: &str, style: Option<Style>, goes_by: bool) -> String {
+fn prompt(wish: &str, style: Option<Style>, from: Option<&[u8]>) -> String {
     let mut text = String::from(
         "Draw one sticker for a chat between family and friends. One character or thing, centred, whole, filling the picture, \
          with a clear pose and expression that can still be read when it is tiny. Transparent background: no scenery, no frame, no shadow on the ground. \
          No letters, words, numbers or speech bubbles anywhere: the app adds words itself.",
     );
-    if goes_by {
+    let photo = from.is_some_and(|p| p.starts_with(JPEG));
+    if photo {
+        text += "\nThe picture given is a photo. Draw its main subject anew as a cute, simplified cartoon character, recognisable by hair, clothes, colours or markings. \
+                 It must look drawn, never like a retouched photo. Leave out the background and everybody else, unless the wish says otherwise.";
+    } else if from.is_some() {
         text += "\nThe picture given is an earlier sticker. Keep its character and its style of drawing exactly recognisable, and change only what the wish asks for. Leave out any words that are on it.";
-    } else if let Some(style) = style {
+    }
+    if let Some(style) = style.filter(|_| photo || from.is_none()) {
         text += &format!("\nStyle: {}.", style.words());
     }
     // As JSON, so that it is clear where the wish ends.
@@ -107,14 +113,15 @@ fn prompt(wish: &str, style: Option<Style>, goes_by: bool) -> String {
 }
 
 /// A form with a file. Put together here, as the library cannot do it on Cloudflare in the same way.
-fn form(fields: &[(&str, &str)], png: &[u8]) -> (String, Vec<u8>) {
+fn form(fields: &[(&str, &str)], picture: &[u8]) -> (String, Vec<u8>) {
     let edge = format!("edge-{}", uuid::Uuid::new_v4().simple());
     let mut body = vec![];
+    let (name, kind) = if picture.starts_with(JPEG) { ("photo.jpg", "image/jpeg") } else { ("sticker.png", "image/png") };
     for (name, value) in fields {
         body.extend(format!("--{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").into_bytes());
     }
-    body.extend(format!("--{edge}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"sticker.png\"\r\nContent-Type: image/png\r\n\r\n").into_bytes());
-    body.extend(png);
+    body.extend(format!("--{edge}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"{name}\"\r\nContent-Type: {kind}\r\n\r\n").into_bytes());
+    body.extend(picture);
     body.extend(format!("\r\n--{edge}--\r\n").into_bytes());
     (format!("multipart/form-data; boundary={edge}"), body)
 }
@@ -125,8 +132,8 @@ impl Way {
         let look = [("model", MODEL), ("prompt", prompt), ("size", "1024x1024"), ("quality", "medium"), ("background", "transparent"), ("output_format", "png")];
         let ask = match from {
             None => self.http.post(format!("{}/v1/images/generations", self.host)).json(&look.into_iter().collect::<std::collections::HashMap<_, _>>()),
-            Some(png) => {
-                let (kind, body) = form(&look, png);
+            Some(picture) => {
+                let (kind, body) = form(&look, picture);
                 self.http.post(format!("{}/v1/images/edits", self.host)).header(header::CONTENT_TYPE, kind).body(body)
             }
         };
@@ -189,12 +196,12 @@ pub async fn draw(Ctx(state): Ctx<State>, me: Me, Json(asked): Json<Wish>) -> Re
     }
     let from = match &asked.from {
         None => None,
-        Some(text) => Some(BASE64_STANDARD.decode(text).ok().filter(|p| p.starts_with(PNG) && p.len() <= MOST_MODEL).ok_or(bad("もとにする絵を読み取れません"))?),
+        Some(text) => Some(BASE64_STANDARD.decode(text).ok().filter(|p| (p.starts_with(PNG) || p.starts_with(JPEG)) && p.len() <= MOST_MODEL).ok_or(bad("もとにする絵を読み取れません"))?),
     };
     let way = state.painter.way.as_ref().ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE, "スタンプを作る AI がまだ接続されていません"))?;
     let day = today();
     count(&state, &me.0.id, day).await?;
-    let prompt = prompt(wish, asked.style, from.is_some());
+    let prompt = prompt(wish, asked.style, from.as_deref());
     let done = clock::here(clock::within(LONGEST, way.draw(&prompt, from.as_deref()))).await.unwrap_or_else(|| Err(Failure::Broken("too slow".into())));
     match done {
         Ok(png) => Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response()),

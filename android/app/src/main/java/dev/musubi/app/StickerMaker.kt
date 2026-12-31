@@ -10,6 +10,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.icu.text.BreakIterator
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,12 +20,18 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -30,16 +39,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,13 +68,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -79,7 +99,7 @@ object Drawing {
     private const val LARGEST = 1024
     const val MOST_WORDS = 20
     /** What the server takes to go by. */
-    private const val MOST_MODEL = 700 shl 10
+    const val MOST_MODEL = 700 shl 10
 
     /** Whoever sent it chose these bytes, so only what every app here sends is looked at. */
     fun decode(png: ByteArray, longest: Int = SIDE): Bitmap? {
@@ -161,162 +181,264 @@ object Drawing {
     }
 }
 
-/** One sticker on its way from a wish to my own ones. Lives as long as the app, so that closing the page loses nothing. */
+/** Turns a wish into the words for the sticker, if it asks for any, and the rest, which is for the AI. The Apple apps have the same in StickerMaker.swift. */
+internal fun wordsIn(wish: String): Pair<String?, String> {
+    val all = wish.trim()
+    if (without.matches(all)) return "" to ""
+    whole.matchEntire(all)?.let { return it.groupValues[1].trim() to "" }
+    val found = within.find(all) ?: return null to all
+    return found.groupValues[1].trim() to all.removeRange(found.range).trim(' ', '　', '、', '。', '\n')
+}
+private const val SAID = "[「『]([^「」『』]{1,20})[」』]"
+private const val PLEASE = "(?:ください|下さい|ほしい|欲しい)?[、。！!]*"
+/** 「ねむい」にして */
+private val whole = Regex("(?:文字|言葉|セリフ)?[はをに]?\\s*$SAID\\s*(?:[にでと](?:して|変えて|お願い(?:します)?)?)?$PLEASE")
+/** 帽子をかぶせて、「ねむい」って入れて */
+private val within = Regex("(?:(?:文字|言葉|セリフ)[はをに]?)?\\s*$SAID\\s*(?:と|って|という|の)?\\s*(?:文字|言葉|セリフ)?[もを]?\\s*(?:入れて|いれて|書いて|付けて|つけて)$PLEASE")
+private val without = Regex("(?:文字|言葉|セリフ)[はを]?\\s*(?:なし(?:で|にして)?|消して|取って|外して)$PLEASE")
+
+/** A talk with the AI about one sticker. Lives as long as the app, so that closing the page loses nothing. Nothing of it is stored. */
 class StickerMaker(private val store: Store) {
     enum class Style(val label: String) { Simple("ゆるい"), Anime("アニメ"), Watercolor("水彩"), Pixel("ドット絵"), Plush("ぬいぐるみ") }
     @Serializable class About(val on: Boolean, /** How many more today. */ val left: Int)
     @Serializable class Wish(val wish: String, val style: String?, val from: String?)
+    /** Made small, and with nothing in it but the picture itself. */
+    class Added(val jpeg: ByteArray, val shown: Bitmap)
 
+    sealed interface Turn {
+        /** From me. */
+        class Said(val text: String, val photo: Bitmap?) : Turn
+        /** What came of it. [image]: without the words. */
+        class Drawn(val image: Bitmap, val words: String, val isKept: Boolean = false) : Turn
+        /** From the app itself. [kept]: it is one of mine now. */
+        class Told(val text: String, val isTrouble: Boolean = false, val kept: OwnSticker? = null) : Turn
+    }
+
+    var turns: List<Turn> by mutableStateOf(emptyList())
+        private set
     var wish by mutableStateOf("")
-    var words by mutableStateOf("")
+    var photo: Added? by mutableStateOf(null)
     var style: Style? by mutableStateOf(null)
     /** One of mine whose character is to appear again. */
     var base: OwnSticker? by mutableStateOf(null)
-    /** What came of it, without words. */
-    var drawn: Bitmap? by mutableStateOf(null)
-        private set
     var isBusy by mutableStateOf(false)
-        private set
-    var problem: String? by mutableStateOf(null)
         private set
     var about: About? by mutableStateOf(null)
         private set
     private var job: Job? = null
 
+    /** The one that the next wish changes. */
+    val current: Turn.Drawn? get() = turns.lastOrNull { it is Turn.Drawn } as Turn.Drawn?
+    val canDraw: Boolean get() = about?.on != false && about?.left != 0
+    val canAsk: Boolean get() = !isBusy && (photo != null || wish.isNotBlank()) && (canDraw || photo == null && current != null && wordsIn(wish).let { it.first != null && it.second.isEmpty() })
+
     fun forget() {
         job?.cancel()
         job = null
-        wish = ""; words = ""; style = null; base = null; drawn = null; isBusy = false; problem = null; about = null
+        turns = emptyList(); wish = ""; photo = null; style = null; base = null; isBusy = false; about = null
     }
 
     fun begin(from: OwnSticker?) { val known = about; forget(); about = known; base = from }
 
     suspend fun look() { about = try { store.aboutStickers() } catch (e: CancellationException) { throw e } catch (_: Exception) { about } }
 
-    /** Anew, or with the picture that is there and what is to change about it. */
-    fun draw() {
+    fun ask() {
         val asked = wish.trim()
-        if (isBusy || asked.isEmpty() || !store.stickerAiAllowed) return
-        isBusy = true; problem = null
-        val (before, model, look) = Triple(drawn, base, style)
+        if (!canAsk || !store.stickerAiAllowed) return
+        val (before, added, look) = Triple(current, photo, style)
+        val (words, rest) = wordsIn(asked)
+        val model = if (added == null && before == null) base else null
+        turns = turns + Turn.Said(asked, added?.shown)
+        wish = ""; photo = null
+        // Words are put on here, so nobody has to be asked.
+        if (words != null && rest.isEmpty() && added == null && before != null) { turns = turns + Turn.Drawn(before.image, words); return }
+        isBusy = true
         job = lasting.launch {
             try {
                 val image = withContext(Dispatchers.Default) {
-                    val from = (before?.let(Drawing::png) ?: model?.let { store.picture(it, plain = true) })?.let(Drawing::model)
-                    val png = store.draw(Wish(asked, look?.name?.lowercase().takeIf { from == null }, from?.let { Base64.encodeToString(it, Base64.NO_WRAP) }))
+                    val from = added?.jpeg ?: (before?.let { Drawing.png(it.image) } ?: model?.let { store.picture(it, plain = true) })?.let(Drawing::model)
+                    val png = store.draw(Wish(rest.ifEmpty { asked }.ifEmpty { "この写真をスタンプにして" }, look?.name?.lowercase().takeIf { from == null || added != null }, from?.let { Base64.encodeToString(it, Base64.NO_WRAP) }))
                     Drawing.decode(png)
                 } ?: throw ApiError(1, "この絵は表示できませんでした。もう一度お試しください。")
-                drawn = image
-                // From here on it says what to change.
-                wish = ""
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { problem = e.message ?: "うまく作れませんでした。" }
+                turns = turns + Turn.Drawn(image, words ?: before?.words?.takeIf { added == null } ?: "")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                turns = turns + Turn.Told(e.message ?: "うまく作れませんでした。", isTrouble = true)
+                // To try again, or in other words.
+                if (wish.isEmpty() && photo == null) { wish = asked; photo = added }
+            }
             isBusy = false
             look()
         }
     }
 
-    suspend fun keep(): Boolean {
-        val (image, text) = (drawn ?: return false) to words.trim()
-        val (picture, plain) = withContext(Dispatchers.Default) { Drawing.png(Drawing.sticker(image, text)) to Drawing.png(image) }
-        return store.keep(text, picture, plain).also { if (it) begin(null) }
+    fun setWords(words: String) { val now = current ?: return; turns = turns.map { if (it === now) Turn.Drawn(now.image, words.trim()) else it } }
+
+    fun goBack(to: Turn.Drawn) { turns = turns + Turn.Told("この絵に戻しました。") + Turn.Drawn(to.image, to.words, to.isKept) }
+
+    suspend fun keep() {
+        val now = current ?: return
+        val (picture, plain) = withContext(Dispatchers.Default) { Drawing.png(Drawing.sticker(now.image, now.words)) to Drawing.png(now.image) }
+        if (!store.keep(now.words, picture, plain)) return
+        turns = turns.map { if (it === now) Turn.Drawn(now.image, now.words, isKept = true) else it } +
+            Turn.Told("「自分のスタンプ」に加えました。続けて書くと、同じキャラでもう1枚作れます。", kept = store.stickers.firstOrNull { it.title == now.words })
     }
 }
 
-@Composable internal fun StickerMakerPage(onBack: () -> Unit) {
+@Composable internal fun StickerMakerPage(room: Room, onClose: () -> Unit, onBack: () -> Unit) {
     val store = LocalStore.current
-    Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val maker = store.maker
+    var leaving by remember { mutableStateOf(false) }
+    val isLost = maker.isBusy || maker.current?.isKept == false
+    if (leaving) Confirm("新しく作りますか？", "ここまでのやりとりと、まだ加えていない絵は消えます。", "新しく作る", isDangerous = true, no = "やめる", onNo = { leaving = false }) { maker.begin(null) }
+    Column(Modifier.fillMaxWidth().then(if (store.stickerAiAllowed) Modifier.fillMaxHeight(0.94f) else Modifier).imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onBack, Modifier.padding(end = 4.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
-            Text("スタンプを作る", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            Text("スタンプを作る", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            if (maker.turns.isNotEmpty()) TextButton({ if (isLost) leaving = true else maker.begin(null) }) { Text("新しく作る") }
         }
-        if (store.stickerAiAllowed) Maker(onBack) else StickerConsent { store.allowStickerAi(true) }
+        if (!store.stickerAiAllowed) StickerConsent { store.allowStickerAi(true) }
+        else { LaunchedEffect(Unit) { maker.look() }; MakerTalk(Modifier.weight(1f)) { onClose(); store.send(it, room.id) }; MakerInput() }
     }
 }
 
 /** Another company than the secretary's, so it is asked separately. */
-@Composable private fun StickerConsent(agree: () -> Unit) {
+@Composable private fun StickerConsent(agree: () -> Unit) = Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
     val quiet = LocalColors.current.quiet
-    Text("どんな絵がいいかを言葉で書くと、AI がスタンプにします。")
+    Text("AI とチャットしながら、自分好みのスタンプを作れます。写真をもとにすることもできます。")
     HorizontalDivider()
     Text("AI に渡るもの", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-    Text("・どんな絵にするかを書いた文\n・もとにする絵（選んだときだけ）")
-    Text("トークの内容、あなたや友だちの名前、スタンプに入れる文字は渡しません。")
+    Text("・この画面で AI に書いた文\n・この画面で選んだ写真\n・もとにするスタンプの絵")
+    Text("友だちとのトークの内容や、名前は渡しません。写真は、撮影場所などの情報を落としてから渡します。")
     HorizontalDivider()
     Text("渡したものは、このアプリのサーバーを通って、AI を提供する米国の OpenAI 社に届きます。サーバーには残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
-    Text("13歳未満の方は使えません。")
+    Text("13歳未満の方は使えません。13歳未満の子どもが写った写真も使えません。ほかの人が写った写真は、その人に確かめてから使ってください。")
     MainButton("同意して使う", onClick = agree)
     Text("この端末での設定です。あとから「アカウント」でやめられます。", color = quiet, style = MaterialTheme.typography.bodyMedium)
 }
 
-@Composable private fun Maker(onDone: () -> Unit) {
+@Composable private fun MakerTalk(modifier: Modifier, send: (OwnSticker) -> Unit) {
+    val maker = LocalStore.current.maker
+    val colors = LocalColors.current
+    val list = rememberLazyListState()
+    LaunchedEffect(maker.turns.size, maker.isBusy) { list.animateScrollToItem(maker.turns.size + 1) }
+    LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item("hello") { Hello() }
+        items(maker.turns.size) { at ->
+            when (val turn = maker.turns[at]) {
+                is StickerMaker.Turn.Said -> Column(Modifier.fillMaxWidth().padding(start = 48.dp), Arrangement.spacedBy(4.dp), Alignment.End) {
+                    turn.photo?.let { Image(it.asImageBitmap(), "選んだ写真", Modifier.size(140.dp).clip(RoundedCornerShape(18.dp)), contentScale = ContentScale.Crop) }
+                    if (turn.text.isNotEmpty()) Text(turn.text, Modifier.background(colors.bubble, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp), colors.bubbleText)
+                }
+                is StickerMaker.Turn.Told -> Column(Modifier.padding(end = 48.dp), Arrangement.spacedBy(4.dp)) {
+                    FromAi { Text(turn.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, if (turn.isTrouble) MaterialTheme.colorScheme.error else Color.Unspecified) }
+                    turn.kept?.let { FilledTonalButton({ send(it) }) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp)); Text("このトークに送る", Modifier.padding(start = 8.dp)) } }
+                }
+                is StickerMaker.Turn.Drawn -> DrawnTurn(turn, turn === maker.current)
+            }
+        }
+        item("end") {
+            if (maker.isBusy) FromAi {
+                Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Column {
+                        Text("描いています…")
+                        Text("1分ほどかかることがあります。閉じても続きます。", color = colors.quiet, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun FromAi(content: @Composable () -> Unit) = Box(Modifier.background(LocalColors.current.received, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 10.dp)) { content() }
+
+/** How it begins, with what can be chosen before the first picture. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun Hello() {
     val store = LocalStore.current
     val maker = store.maker
-    val quiet = LocalColors.current.quiet
-    val keeping = rememberLasting()
-    LaunchedEffect(Unit) { maker.look() }
-    val drawn = maker.drawn
-    val about = maker.about
-    val canAsk = maker.wish.isNotBlank() && about?.on != false && about?.left != 0
-
-    if (drawn != null) {
-        val image = remember(drawn, maker.words) { Drawing.sticker(drawn, maker.words).asImageBitmap() }
-        Box(Modifier.fillMaxWidth().background(LocalColors.current.received, RoundedCornerShape(18.dp)).padding(12.dp), Alignment.Center) {
-            Image(image, "できたスタンプ", Modifier.size(200.dp).alpha(if (maker.isBusy) 0.3f else 1f))
-            if (maker.isBusy) Busy()
+    val base = maker.base
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FromAi { Text(if (base == null) "どんなスタンプにしますか？ 思いついたまま書いてください。写真を送ってもらえれば、それをもとに描きます。" else "このキャラで、どんなスタンプにしますか？") }
+        if (base != null) OwnStickerImage(base, Modifier.size(120.dp))
+        if (maker.turns.isNotEmpty()) return@Column
+        if (base == null || maker.photo != null) {
+            Text("絵の雰囲気", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+            FlowRow(Modifier.selectableGroup(), Arrangement.spacedBy(8.dp)) {
+                for (style in listOf(null) + StickerMaker.Style.entries) FilterChip(maker.style == style, { maker.style = style }, { Text(style?.label ?: "おまかせ") })
+            }
         }
-        OutlinedTextField(maker.words, { new -> maker.words = new.replace("\n", "").let { it.substring(0, it.offsetByCodePoints(0, minOf(Drawing.MOST_WORDS, it.codePointCount(0, it.length)))) } }, Modifier.fillMaxWidth(),
-            label = { Text("入れる文字（なくても可）") }, singleLine = true)
-        MainButton("自分のスタンプに加える", enabled = !maker.isBusy, busy = keeping.busy) { keeping.run { if (maker.keep()) onDone() } }
-        HorizontalDivider()
-        WishField("直したいところ", "例：もっと笑顔に、帽子をかぶせて")
-        Trouble()
-        OutlinedButton({ maker.draw() }, Modifier.fillMaxWidth(), enabled = canAsk && !maker.isBusy) { Text("この絵を直す") }
-        TextButton({ maker.begin(null) }, Modifier.fillMaxWidth(), enabled = !maker.isBusy) { Text("最初から作る") }
-    } else {
-        WishField("どんな絵？", if (maker.base == null) "例：ふとんで丸まる、眠そうな柴犬" else "例：手を振って、ありがとうと言っている")
         if (store.stickers.isNotEmpty()) {
             Text("同じキャラで作る", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(), Arrangement.spacedBy(8.dp)) {
                 @Composable fun choice(sticker: OwnSticker?) {
-                    val isChosen = maker.base == sticker
-                    val shape = RoundedCornerShape(12.dp)
-                    Box(Modifier.size(72.dp).border(if (isChosen) 3.dp else 1.dp, if (isChosen) LocalColors.current.accent else MaterialTheme.colorScheme.outlineVariant, shape)
-                        .selectable(isChosen, enabled = !maker.isBusy, role = Role.RadioButton) { maker.base = sticker }, Alignment.Center) {
+                    val isChosen = base == sticker
+                    Box(Modifier.size(72.dp).border(if (isChosen) 3.dp else 1.dp, if (isChosen) LocalColors.current.accent else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        .selectable(isChosen, role = Role.RadioButton) { maker.base = sticker }, Alignment.Center) {
                         if (sticker == null) Text("新しい\nキャラ", style = MaterialTheme.typography.labelMedium) else OwnStickerImage(sticker, Modifier.fillMaxSize().padding(6.dp))
                     }
                 }
                 choice(null)
                 // Further back, they are found with a long press.
-                for (sticker in (listOfNotNull(maker.base) + store.stickers).distinct().take(12)) choice(sticker)
+                for (sticker in (listOfNotNull(base) + store.stickers).distinct().take(12)) choice(sticker)
             }
         }
-        if (maker.base == null) {
-            Text("絵の雰囲気", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(), Arrangement.spacedBy(8.dp)) {
-                for (style in listOf(null) + StickerMaker.Style.entries) FilterChip(maker.style == style, { maker.style = style }, { Text(style?.label ?: "おまかせ") }, enabled = !maker.isBusy)
-            }
-        }
-        Trouble()
-        if (maker.isBusy) Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), Alignment.Center) { Busy() }
-        else MainButton("作る", enabled = canAsk) { maker.draw() }
     }
-    if (about?.on == false) Text("このサーバーでは、まだ使えません。", color = quiet, style = MaterialTheme.typography.bodySmall)
-    else if (about != null) Text(if (about.left == 0) "今日はもう作れません。明日の朝9時を過ぎると、また作れます。" else "今日はあと${about.left}枚作れます。", color = quiet, style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable private fun WishField(label: String, example: String) {
+@Composable private fun DrawnTurn(turn: StickerMaker.Turn.Drawn, isCurrent: Boolean) {
     val maker = LocalStore.current.maker
-    OutlinedTextField(maker.wish, { maker.wish = it.take(300) }, Modifier.fillMaxWidth(), enabled = !maker.isBusy, label = { Text(label) }, supportingText = { Text(example) }, minLines = 2, maxLines = 5)
+    val keeping = rememberLasting()
+    var writing by remember { mutableStateOf(false) }
+    val image = remember(turn) { Drawing.sticker(turn.image, turn.words).asImageBitmap() }
+    Column(Modifier.padding(end = 48.dp), Arrangement.spacedBy(4.dp)) {
+        FromAi { Image(image, "できたスタンプ" + turn.words.ifEmpty { null }?.let { "、$it" }.orEmpty(), Modifier.size(if (isCurrent) 200.dp else 120.dp)) }
+        if (isCurrent) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!turn.isKept) Button({ keeping.run { maker.keep() } }, enabled = !maker.isBusy && !keeping.busy, colors = ButtonDefaults.buttonColors(LocalColors.current.fill, Color.White)) { Text("スタンプに加える") }
+            TextButton({ writing = true }, enabled = !maker.isBusy) { Text(if (turn.words.isEmpty()) "文字を入れる" else "文字を変える") }
+        } else TextButton({ maker.goBack(turn) }, enabled = !maker.isBusy) { Text("この絵に戻す") }
+    }
+    if (writing) {
+        var words by remember { mutableStateOf(turn.words) }
+        AlertDialog({ writing = false }, title = { Text("スタンプの文字") }, text = {
+            OutlinedTextField(words, { new -> words = new.replace("\n", "").let { it.substring(0, it.offsetByCodePoints(0, minOf(Drawing.MOST_WORDS, it.codePointCount(0, it.length)))) } }, Modifier.fillMaxWidth(),
+                label = { Text("${Drawing.MOST_WORDS}文字まで。空にすると消えます") }, singleLine = true)
+        }, confirmButton = { TextButton({ writing = false; maker.setWords(words) }) { Text("決定") } }, dismissButton = { TextButton({ writing = false }) { Text("キャンセル") } })
+    }
 }
 
-@Composable private fun Trouble() {
-    LocalStore.current.maker.problem?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.colorScheme.error) }
-}
-
-@Composable private fun Busy() = Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-    Column {
-        Text("描いています…")
-        Text("1分ほどかかることがあります。閉じても続きます。", color = LocalColors.current.quiet, style = MaterialTheme.typography.bodySmall)
+@Composable private fun MakerInput() {
+    val store = LocalStore.current
+    val maker = store.maker
+    val colors = LocalColors.current
+    val context = LocalContext.current.applicationContext
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { chosen ->
+        if (chosen != null) lasting.launch {
+            val jpeg = Picture.from(context, chosen, 1024, Drawing.MOST_MODEL)?.jpeg
+            val shown = jpeg?.let { Photos.decode(it, 400) }
+            if (shown == null) store.error = "写真を読み込めませんでした。" else maker.photo = StickerMaker.Added(jpeg, shown)
+        }
+    }
+    val about = maker.about
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        val ideas = if (maker.current != null) listOf("もっと笑顔にして", "手を振っているところ", "帽子をかぶせて", "もっとシンプルに") else listOf("ふとんで丸まる、眠そうな柴犬", "コーヒーを飲むペンギン", "旗を振って応援するうさぎ")
+        if (!maker.isBusy && maker.wish.isEmpty() && maker.photo == null && maker.canDraw && (maker.base == null || maker.current != null)) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+            for (idea in ideas) SuggestionChip({ maker.wish = idea }, { Text(idea) })
+        }
+        maker.photo?.let { photo ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Image(photo.shown.asImageBitmap(), "選んだ写真", Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+                Text("送ると、OpenAI 社の AI に届きます。13歳未満の子どもが写った写真は使えません。", Modifier.weight(1f), colors.quiet, style = MaterialTheme.typography.bodySmall)
+                IconButton({ maker.photo = null }) { Icon(Icons.Default.Close, "写真を外す") }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.spacedBy(4.dp), Alignment.Bottom) {
+            IconButton({ picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = !maker.isBusy && maker.canDraw) { Icon(Icons.Outlined.Image, "写真を選ぶ") }
+            TextField(maker.wish, { maker.wish = it.take(300) }, Modifier.weight(1f), placeholder = { Text(if (maker.current == null) "どんなスタンプ？" else "直したいところや、次の1枚") }, maxLines = 5, shape = RoundedCornerShape(28.dp),
+                colors = TextFieldDefaults.colors(focusedContainerColor = colors.received, unfocusedContainerColor = colors.received, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            FilledIconButton({ maker.ask() }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = maker.canAsk, colors = IconButtonDefaults.filledIconButtonColors(colors.fill, Color.White)) { Icon(Icons.AutoMirrored.Filled.Send, "送信") }
+        }
+        val note = when { about == null -> null; !about.on -> "このサーバーでは、まだ使えません。"; about.left == 0 -> "今日はもう作れません。明日の朝9時を過ぎると、また作れます。"; else -> "今日はあと${about.left}枚作れます。" }
+        note?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), colors.quiet, style = MaterialTheme.typography.bodySmall) }
     }
 }

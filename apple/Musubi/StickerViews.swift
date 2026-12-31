@@ -131,13 +131,13 @@ struct StickerPicker: View {
             .navigationTitle("スタンプ")
             .inlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
-            .navigationDestination(isPresented: $making) { StickerMakerPage { making = false } }
+            .navigationDestination(isPresented: $making) { StickerMakerPage { store.send($0, to: room); dismiss() } }
             .confirmationDialog("このスタンプを削除しますか？", isPresented: .init(get: { dropping != nil }, set: { if !$0 { dropping = nil } }), titleVisibility: .visible, presenting: dropping) { sticker in
                 Button("削除", role: .destructive) { store.drop(sticker) }
             } message: { _ in Text("自分のスタンプから消えます。送ったものは、トークに残ります。") }
         }
         // One that is being made shows again.
-        .onAppear { if store.maker.isBusy || store.maker.drawn != nil { making = true } }
+        .onAppear { if !store.maker.turns.isEmpty { making = true } }
         #if os(iOS)
         .onChange(of: making) { if making { height = .large } }
         .presentationDetents([.medium, .large], selection: $height)

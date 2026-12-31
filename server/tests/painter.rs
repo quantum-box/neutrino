@@ -89,6 +89,20 @@ async fn a_wish_becomes_a_picture_and_leaves_no_trace() {
 }
 
 #[tokio::test]
+async fn a_photo_is_drawn_anew() {
+    let (s, seen) = start(vec![drawn()], "300").await;
+    let a = s.join("aoi").await;
+    let photo = BASE64_STANDARD.encode(b"\xff\xd8\xff\xe0rest");
+    assert_eq!(ask(&s, &a, json!({ "wish": "うちの犬", "style": "anime", "from": photo })).await, (200, PNG.to_vec()));
+    let (at, _, form) = seen.lock().unwrap()[0].clone();
+    assert_eq!(at, "/v1/images/edits");
+    for part in ["filename=\"photo.jpg\"\r\nContent-Type: image/jpeg", "is a photo", "Japanese anime", "うちの犬"] {
+        assert!(form.contains(part), "{part}");
+    }
+    assert!(!form.contains("earlier sticker"));
+}
+
+#[tokio::test]
 async fn trouble_costs_nothing_but_a_refusal_counts() {
     let refused = json!({ "error": { "code": "moderation_blocked" } });
     let (s, _) = start(vec![(500, json!({})), (400, json!({ "error": { "code": "billing" } })), (200, json!({ "data": [{ "b64_json": "R0lGODlh" }] })), (400, refused)], "300").await;
