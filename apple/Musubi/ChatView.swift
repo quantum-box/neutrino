@@ -15,7 +15,9 @@ struct ChatView: View {
     @State private var choosing = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var opened: Message?
-    @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
+    @State private var position = ScrollPosition(edge: .bottom)
+    /// Where to go next.
+    @State private var target: Target?
     @State private var unsending: Message?
     /// The one that somebody asked to see.
     @State private var found: Int64?
@@ -24,6 +26,8 @@ struct ChatView: View {
     @State private var readBefore: Int64?
     @State private var hasLooked = false
     @FocusState private var focused: Bool
+
+    private struct Target: Equatable { let id: String, anchor: UnitPoint, asked = UUID() }
 
     enum Sheet: Hashable, Identifiable {
         case members, report, stickers, poll(String), plan(String), change(Card), assist(AssistSheet.What)
@@ -45,7 +49,13 @@ struct ChatView: View {
         messages.last { $0.isSaid && $0.senderId == me && readers(of: $0) > 0 }?.seq
     }
 
-    var body: some View {
+    private var talk: some View {
+        ScrollViewReader { list in
+            scroll.onChange(of: target) { if let target { list.scrollTo(target.id, anchor: target.anchor) } }
+        }
+    }
+
+    private var scroll: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if room.isSecretary, messages.isEmpty, !store.outgoing.contains(where: { $0.roomId == room.id }) {
@@ -73,14 +83,13 @@ struct ChatView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
                 }
             }
-            .scrollTargetLayout()
             .padding(.horizontal, 16).padding(.vertical, 10)
         }
         .defaultScrollAnchor(.bottom)
         .scrollPosition($position)
         // Rows of different heights and a long draft leave the anchor short of the end.
         .task {
-            readBefore = store.room(room.id)?.reads[me]
+            readBefore = store.room(room.id)?.reads[me] ?? 0
             try? await Task.sleep(for: .milliseconds(50))
             if store.jump?.room == room.id { return jump() }
             position.scrollTo(edge: .bottom)
@@ -89,7 +98,15 @@ struct ChatView: View {
         .onChange(of: store.jump) { jump() }
         .onChange(of: messages.last?.seq) { lookForNew() }
         .onChange(of: store.isCaughtUp) { lookForNew() }
-        .onChange(of: store.replying[room.id]?.id) { _, id in if id != nil { focused = true } }
+        .onChange(of: store.replying[room.id]?.id) { _, id in
+            guard let id else { return }
+            focused = true
+            // The keyboard must not cover what is being answered.
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if store.replying[room.id]?.id == id { withAnimation { target = Target(id: id, anchor: .bottom) } }
+            }
+        }
         // Go to what I just sent, even from further up.
         .onChange(of: store.outgoing.last { $0.roomId == room.id }?.id) { _, id in if id != nil { toBottom() } }
         .onChange(of: store.photos.last { $0.roomId == room.id }?.id) { _, id in if id != nil { toBottom() } }
@@ -116,13 +133,19 @@ struct ChatView: View {
                                 .labelStyle(.iconOnly).buttonStyle(.plain).frame(width: 44, height: 44).contentShape(.rect)
                         }
                         .padding(.leading, 14)
-                        .modifier(Floating(shape: .rect(cornerRadius: 21)))
+                        .background(.background, in: .rect(cornerRadius: 21))
+                        .overlay { RoundedRectangle(cornerRadius: 21).stroke(.quaternary) }
                         .padding(.horizontal, 12).padding(.top, 8)
                     }
                     composer
                 }
             }
         }
+    }
+
+    // Apart from the rest: all in one is too much for the compiler.
+    var body: some View {
+        talk
         .navigationTitle(room.name(for: me))
         .toolbar {
             if room.kind == "group" {
@@ -199,7 +222,7 @@ struct ChatView: View {
         Task {
             // The rows before it may only just have come.
             try? await Task.sleep(for: .milliseconds(50))
-            position.scrollTo(id: id, anchor: .center)
+            target = Target(id: id, anchor: .center)
             withAnimation { found = seq }
             try? await Task.sleep(for: .milliseconds(1600))
             if found == seq { withAnimation { found = nil } }
@@ -213,7 +236,7 @@ struct ChatView: View {
         firstNew = first?.seq
         // More may still come from while the app was closed.
         if store.isCaughtUp { hasLooked = true }
-        if isNew, let first { position.scrollTo(id: first.id, anchor: .init(x: 0.5, y: 0.3)) }
+        if isNew, let first { target = Target(id: first.id, anchor: .init(x: 0.5, y: 0.3)) }
     }
 
     // MARK: Messages
@@ -258,7 +281,7 @@ struct ChatView: View {
             }
         }
         .padding(.top, newSpeaker ? 10 : 2)
-        .background(theme.accent.opacity(message.seq == found ? 0.18 : 0), in: .rect(cornerRadius: 18))
+        .background(theme.accent.opacity(message.seq == found ? 0.3 : 0), in: .rect(cornerRadius: 18))
     }
 
     /// Something that happened, rather than something said.
@@ -333,12 +356,14 @@ struct ChatView: View {
             let given = message.reactions.first { $0.who.contains(me) }?.emoji
             ControlGroup {
                 ForEach(Emoji.all, id: \.self) { emoji in
-                    Toggle(isOn: .init(get: { emoji == given }, set: { on in Task { await store.react(on ? emoji : nil, to: message) } })) {
-                        Label { Text(emoji) } icon: { Emoji.image(emoji) }
+                    Button { Task { await store.react(emoji == given ? nil : emoji, to: message) } } label: {
+                        Label { Text(emoji) } icon: { Emoji.image(emoji, chosen: emoji == given) }
                     }
+                    .accessibilityAddTraits(emoji == given ? .isSelected : [])
                 }
             }
             .controlGroupStyle(.palette)
+            .menuActionDismissBehavior(.enabled)
         }
         Section(message.date.clock + (message.again ? "・あとから届きました" : "")) {
             if message.photo != nil { Button("開く", systemImage: "photo") { opened = message } }
@@ -473,13 +498,14 @@ private enum Emoji {
     static let all = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
 
     /// Menus only take pictures.
-    @MainActor static func image(_ emoji: String) -> Image {
-        if let known = drawn[emoji] { return known }
-        let renderer = ImageRenderer(content: Text(emoji).font(.system(size: 26)))
+    @MainActor static func image(_ emoji: String, chosen: Bool) -> Image {
+        let key = emoji + (chosen ? "*" : "")
+        if let known = drawn[key] { return known }
+        let renderer = ImageRenderer(content: Text(emoji).font(.system(size: chosen ? 22 : 26)).padding(chosen ? 4 : 0).background(chosen ? Color.accentColor.opacity(0.35) : .clear, in: .circle))
         renderer.scale = 3
         guard let picture = renderer.cgImage else { return Image(systemName: "face.smiling") }
         let image = Image(decorative: picture, scale: 3).renderingMode(.original)
-        drawn[emoji] = image
+        drawn[key] = image
         return image
     }
     @MainActor private static var drawn: [String: Image] = [:]
@@ -506,11 +532,10 @@ private struct Reactions: View {
     @Environment(Store.self) private var store
     @Environment(\.theme) private var theme
     let message: Message, me: String
+    @State private var showsWho = false
 
     var body: some View {
-        Menu {
-            ForEach(message.reactions, id: \.emoji) { Text("\($0.emoji) \(names($0))") }
-        } label: {
+        Button { showsWho = true } label: {
             HStack(spacing: 4) {
                 ForEach(message.reactions, id: \.emoji) { given in
                     HStack(spacing: 4) {
@@ -523,7 +548,15 @@ private struct Reactions: View {
             }
             .font(.subheadline)
         }
-        .buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .buttonStyle(.plain).fixedSize()
+        .popover(isPresented: $showsWho) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(message.reactions, id: \.emoji) { given in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) { Text(given.emoji); Text(names(given)) }
+                }
+            }
+            .padding(16).frame(maxWidth: 280).presentationCompactAdaptation(.popover)
+        }
         .accessibilityLabel("リアクション、" + message.reactions.map { "\($0.emoji) \(names($0))" }.joined(separator: "、"))
     }
 

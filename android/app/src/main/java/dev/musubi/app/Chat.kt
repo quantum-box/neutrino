@@ -205,7 +205,7 @@ sealed interface ChatDialog {
     // The one that somebody asked to see.
     var found: Long? by remember { mutableStateOf(null) }
     // Where what I had not read begins. It stays while the chat is open.
-    val readBefore = remember { room.reads[me] }
+    val readBefore = remember { room.reads[me] ?: 0L }
     var firstNew: Long? by remember { mutableStateOf(null) }
     var hasLooked by remember { mutableStateOf(false) }
 
@@ -229,7 +229,7 @@ sealed interface ChatDialog {
     LaunchedEffect(jump, all != null) { if (jump != null && all != null) { store.jump = null; hasLooked = true; show(jump.seq) } }
     LaunchedEffect(all, store.isCaughtUp) {
         if (hasLooked || all == null || jump != null) return@LaunchedEffect
-        val first = if (readBefore == null || room.isSecretary) null else messages.firstOrNull { it.seq > readBefore && it.isSaid && it.senderId != me }?.seq
+        val first = if (room.isSecretary) null else messages.firstOrNull { it.seq > readBefore && it.isSaid && it.senderId != me }?.seq
         val isNew = first != null && firstNew == null
         firstNew = first
         // More may still come from while the app was closed.
@@ -303,7 +303,7 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
     val mine = message.senderId == store.me?.id && message.answer == null
     val pause = previous == null || message.createdAt - previous.createdAt > 30 * 60_000 || message.createdAt.date != previous.createdAt.date
     val newSpeaker = pause || previous.senderId != message.senderId || !previous.isSaid || message.answer != null || previous.answer != null || message.missing > 0
-    val light by animateColorAsState(if (isFound) LocalColors.current.accent.copy(alpha = 0.18f) else Color.Transparent, tween(400))
+    val light by animateColorAsState(if (isFound) LocalColors.current.accent.copy(alpha = 0.3f) else Color.Transparent, tween(400))
     Column(Modifier.fillMaxWidth().background(light, RoundedCornerShape(18.dp)).padding(top = if (newSpeaker) 10.dp else 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         if (pause) Text(buildAnnotatedString { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(message.createdAt.day) }; append(" ${message.createdAt.clock}") },
             Modifier.padding(vertical = 10.dp).semantics { heading() }, LocalColors.current.quiet, style = MaterialTheme.typography.bodySmall)
