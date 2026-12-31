@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.icu.text.BreakIterator
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -113,18 +114,29 @@ object Drawing {
         return if (found.isEmpty) Rect(0, 0, w, h) else found
     }
 
+    /** Long ones on two lines, broken where one would take a breath, or in the middle. The Apple apps break them at the same place. */
+    fun lines(words: String): List<String> {
+        val text = words.trim()
+        val ends = BreakIterator.getCharacterInstance().run { setText(text); generateSequence { next().takeIf { it != BreakIterator.DONE } }.toList() }
+        if (ends.size <= 10) return if (text.isEmpty()) emptyList() else listOf(text)
+        val middle = (ends.size + 1) / 2
+        val at = ends[(listOf(0, 1, -1, 2, -2, 3, -3).map { middle + it }.firstOrNull { text[ends[it - 1] - 1] in " 　、。！？!?…" } ?: middle) - 1]
+        return listOf(text.substring(0, at).trim(), text.substring(at).trim())
+    }
+
     /** [words] stand below the drawing, a little over it. Around everything goes a white edge, so that
      * it can be seen on any background. */
     fun sticker(plain: Bitmap, words: String): Bitmap {
         val out = Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val text = words.trim()
+        val texts = lines(words)
         val letters = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, 900, false); textAlign = Paint.Align.CENTER; textSize = 104f }
-        val wide = letters.measureText(text)
+        val wide = texts.maxOfOrNull(letters::measureText) ?: 0f
         if (wide > SIDE - 40) letters.textSize *= (SIDE - 40) / wide
-        val high = if (text.isEmpty()) 0f else letters.textSize
+        val high = if (texts.isEmpty()) 0f else letters.textSize
+        val block = high * (0.9f + 1.1f * (texts.size - 1).coerceAtLeast(0))
         val from = seen(plain)
-        val room = RectF(14f, 14f, SIDE - 14f, SIDE - 14f - high * 0.9f)
+        val room = RectF(14f, 14f, SIDE - 14f, SIDE - 14f - block)
         val scale = minOf(room.width() / from.width(), room.height() / from.height())
         val (w, h) = from.width() * scale to from.height() * scale
         val place = RectF(room.centerX() - w / 2, room.bottom - h, room.centerX() + w / 2, room.bottom)
@@ -136,10 +148,14 @@ object Drawing {
             canvas.drawBitmap(shape, from, RectF(place).apply { offset((8 * cos(turn)).toFloat(), (8 * sin(turn)).toFloat()) }, white)
         }
         canvas.drawBitmap(plain, from, place, smooth)
-        if (text.isNotEmpty()) {
-            val line = SIDE - 14f - letters.fontMetrics.descent.coerceAtMost(high * 0.2f)
-            canvas.drawText(text, SIDE / 2f, line, Paint(letters).apply { style = Paint.Style.STROKE; strokeWidth = high * 0.2f + 8; strokeJoin = Paint.Join.ROUND; color = android.graphics.Color.WHITE })
-            canvas.drawText(text, SIDE / 2f, line, letters.apply { color = 0xFF5C4033.toInt() })
+        if (texts.isNotEmpty()) {
+            val edge = Paint(letters).apply { style = Paint.Style.STROKE; strokeWidth = high * 0.2f + 8; strokeJoin = Paint.Join.ROUND; color = android.graphics.Color.WHITE }
+            letters.color = 0xFF5C4033.toInt()
+            // Letters like g reach further down, and their white edge must fit in as well.
+            val below = Rect().also { letters.getTextBounds(texts.last(), 0, texts.last().length, it) }.bottom
+            val last = minOf(SIDE - 14f - letters.fontMetrics.descent.coerceAtMost(high * 0.2f), SIDE - below - edge.strokeWidth / 2 - 2)
+            // The edge of one line must not cover the other.
+            for (paint in listOf(edge, letters)) texts.forEachIndexed { n, text -> canvas.drawText(text, SIDE / 2f, last - (texts.size - 1 - n) * high * 1.1f, paint) }
         }
         return out
     }

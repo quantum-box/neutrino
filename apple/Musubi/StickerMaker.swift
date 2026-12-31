@@ -66,6 +66,15 @@ enum Drawing {
         return canvas.makeImage()
     }
 
+    /// Long ones on two lines, broken where one would take a breath, or in the middle. Android breaks them at the same place.
+    static func lines(_ words: String) -> [String] {
+        let all = Array(words.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard all.count > 10 else { return all.isEmpty ? [] : [String(all)] }
+        let middle = (all.count + 1) / 2
+        let at = [0, 1, -1, 2, -2, 3, -3].map { middle + $0 }.first { " 　、。！？!?…".contains(all[$0 - 1]) } ?? middle
+        return [all[..<at], all[at...]].map { String($0).trimmingCharacters(in: .whitespaces) }
+    }
+
     private static func line(_ text: String, _ size: CGFloat) -> (line: CTLine, width: CGFloat, descent: CGFloat) {
         let font = CTFontCreateWithName("HiraginoSans-W7" as CFString, size, nil)
         let words = NSAttributedString(string: text, attributes: [
@@ -79,15 +88,17 @@ enum Drawing {
     /// that it can be seen on any background.
     static func sticker(_ plain: CGImage, words: String) -> CGImage? {
         guard let canvas = canvas(side, side) else { return nil }
-        let (side, text) = (CGFloat(side), words.trimmingCharacters(in: .whitespacesAndNewlines))
-        var high: CGFloat = text.isEmpty ? 0 : 104
-        let wide = text.isEmpty ? 0 : line(text, high).width
+        let (side, texts) = (CGFloat(side), lines(words))
+        var high: CGFloat = texts.isEmpty ? 0 : 104
+        let wide = texts.map { line($0, high).width }.max() ?? 0
         if wide > side - 40 { high *= (side - 40) / wide }
+
+        let block = high * (0.9 + 1.1 * CGFloat(max(texts.count, 1) - 1))
 
         canvas.interpolationQuality = .high
         let from = seen(plain)
         // Here y goes up.
-        let room = CGRect(x: 14, y: 14 + high * 0.9, width: side - 28, height: side - 28 - high * 0.9)
+        let room = CGRect(x: 14, y: 14 + block, width: side - 28, height: side - 28 - block)
         let scale = min(room.width / CGFloat(from.width), room.height / CGFloat(from.height))
         let size = CGSize(width: CGFloat(from.width) * scale, height: CGFloat(from.height) * scale)
         let place = CGRect(origin: CGPoint(x: room.midX - size.width / 2, y: room.minY), size: size)
@@ -98,19 +109,22 @@ enum Drawing {
             }
         }
         canvas.draw(from, in: place)
-        if !text.isEmpty {
-            let (line, width, descent) = line(text, high)
-            let start = CGPoint(x: (side - width) / 2, y: 14 + min(descent, high * 0.2))
-            canvas.setLineJoin(.round)
-            canvas.setLineWidth(high * 0.2 + 8)
-            canvas.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-            canvas.setTextDrawingMode(.stroke)
-            canvas.textPosition = start
-            CTLineDraw(line, canvas)
-            canvas.setFillColor(CGColor(red: 0x5C / 255, green: 0x40 / 255, blue: 0x33 / 255, alpha: 1))
-            canvas.setTextDrawingMode(.fill)
-            canvas.textPosition = start
-            CTLineDraw(line, canvas)
+        let edge = high * 0.2 + 8
+        let drawn = texts.map { line($0, high) }
+        // Letters like g reach further down, and their white edge must fit in as well.
+        let below = drawn.last.map { -CTLineGetBoundsWithOptions($0.line, .useGlyphPathBounds).minY } ?? 0
+        let last = max(14 + min(drawn.last?.descent ?? 0, high * 0.2), below + edge / 2 + 2)
+        canvas.setLineJoin(.round)
+        canvas.setLineWidth(edge)
+        canvas.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        canvas.setFillColor(CGColor(red: 0x5C / 255, green: 0x40 / 255, blue: 0x33 / 255, alpha: 1))
+        // The edge of one line must not cover the other.
+        for mode in [CGTextDrawingMode.stroke, .fill] {
+            canvas.setTextDrawingMode(mode)
+            for (n, part) in drawn.enumerated() {
+                canvas.textPosition = CGPoint(x: (side - part.width) / 2, y: last + CGFloat(drawn.count - 1 - n) * high * 1.1)
+                CTLineDraw(part.line, canvas)
+            }
         }
         return canvas.makeImage()
     }
