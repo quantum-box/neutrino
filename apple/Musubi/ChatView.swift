@@ -457,9 +457,9 @@ struct ChatView: View {
                         .disabled(trimmed.isEmpty)
                 }
             }
-            // A blue bubble behind the glass would swallow the words.
-            .background(.background.opacity(0.75), in: .rect(cornerRadius: 21))
-            .modifier(Floating(shape: .rect(cornerRadius: 21)))
+            // Not glass: a blue bubble behind it would swallow the words.
+            .background(.background, in: .rect(cornerRadius: 21))
+            .overlay { RoundedRectangle(cornerRadius: 21).stroke(.quaternary) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
