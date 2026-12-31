@@ -1,11 +1,12 @@
 //! Stickers on request: what the painter is told, and what stops it from costing too much.
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::{sync::{Arc, Mutex}, time::Duration};
 
 use axum::{body::Bytes, http::{HeaderMap, StatusCode, Uri}, Json, Router};
 use base64::{prelude::BASE64_STANDARD, Engine};
-use chat_server::{Painter, Push, Sms, State, Way};
+use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
+use chat_server::{Files, Painter, Push, Sms, State, Way};
 use common::{Person, Server};
 use serde_json::{json, Value};
 
@@ -45,7 +46,9 @@ async fn start(answers: Vec<(u16, Value)>, most: &'static str) -> (Server, Seen)
         _ => None,
     };
     let code = Sms::Memory(Mutex::default());
-    s.state = State::open(s.dir.path().join("server.db").to_str().unwrap(), None, code, vec![], Push::new(Way::Off)).await.unwrap().with_painter(Painter::new(set));
+    let mut push = Push::new(Way::Memory(Mutex::default()));
+    push.wait = Duration::from_millis(200);
+    s.state = State::open(s.dir.path().join("server.db").to_str().unwrap(), None, code, vec![], push).await.unwrap().with_files(Files::Memory(Mutex::default())).with_painter(Painter::new(set));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     s.base = listener.local_addr().unwrap().to_string();
     let state = s.state.clone();
@@ -144,4 +147,147 @@ async fn without_a_key_it_is_off() {
     let a = s.join("aoi").await;
     assert_eq!(s.get(&a.token, "/v1/stickers").await["on"], false);
     assert_eq!(ask(&s, &a, json!({ "wish": "x" })).await.0, 503);
+}
+
+// ---- sets ----
+
+const KEY: &str = "0707070707070707070707070707070707070707070707070707070707070707";
+
+fn order(id: &str, wishes: &[&str]) -> Value {
+    json!({ "id": id, "key": KEY, "from": BASE64_STANDARD.encode(PNG), "wishes": wishes })
+}
+
+fn unseal(sealed: &[u8]) -> Vec<u8> {
+    let (nonce, sealed) = sealed.split_first_chunk::<12>().unwrap();
+    Aes256Gcm::new_from_slice(&[7; 32]).unwrap().decrypt(&(*nonce).into(), sealed).unwrap()
+}
+
+async fn finished(s: &Server, who: &Person, id: &str) -> Value {
+    for _ in 0..200 {
+        let now = s.get(&who.token, &format!("/v1/stickers/sets/{id}")).await["pieces"].clone();
+        if !now.as_array().unwrap().contains(&json!("waiting")) {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("never done");
+}
+
+fn kept(s: &Server) -> Vec<(String, Vec<u8>)> {
+    let Files::Memory(all) = &s.state.files else { panic!() };
+    let mut all: Vec<_> = all.lock().unwrap().clone().into_iter().collect();
+    all.sort();
+    all
+}
+
+fn rung(s: &Server) -> Vec<chat_server::Sent> {
+    let Way::Memory(all) = &s.state.push.way else { panic!() };
+    let all = all.lock().unwrap().clone();
+    all
+}
+
+async fn register(s: &Server, who: &Person, service: &str, token: &str) {
+    assert_eq!(s.call(&who.token, reqwest::Method::PUT, "/v1/push", json!({ "service": service, "token": token, "key": KEY })).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_set_is_drawn_while_the_app_is_closed_and_then_it_rings() {
+    let (s, seen) = start(vec![drawn()], "300").await;
+    let a = s.join("aoi").await;
+    register(&s, &a, "google", "installation-1").await;
+    let id = "a".repeat(32);
+    let new = order(&id, &["手を振る", "眠る", "お辞儀"]);
+    assert_eq!(s.post(&a.token, "/v1/stickers/sets", new.clone()).await, (200, json!({})));
+    assert_eq!(s.post(&a.token, "/v1/stickers/sets", new).await.0, 200, "asking again does no harm");
+    assert_eq!(finished(&s, &a, &id).await, json!(["done", "done", "done"]));
+    assert_eq!(s.get(&a.token, &format!("/v1/stickers/sets/{id}")).await["rings"], true);
+    assert_eq!(s.get(&a.token, "/v1/stickers").await["left"], 17);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert!(seen.lock().unwrap().iter().all(|(_, b)| b["prompt"].as_str().unwrap().contains("earlier sticker")));
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let sent = rung(&s);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].kind, &sent[0].payload), ("alert", &json!({ "stickers": id, "made": "3" })));
+
+    // The order is gone, and so is what would open the rest.
+    let left = kept(&s);
+    assert_eq!(left.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), (0..3).map(|n| format!("set-{id}-{n}")).collect::<Vec<_>>());
+    assert!(left.iter().all(|(_, bytes)| !bytes.windows(4).any(|w| w == b"rest")));
+    let key: String = chat_server::db::query_scalar("SELECT key FROM sets").fetch_one(&s.state.db).await.unwrap();
+    assert_eq!(key, "");
+
+    let at = |n: i64| format!("http://{}/v1/stickers/sets/{id}/{n}", s.base);
+    let got = s.http.get(at(1)).bearer_auth(&a.token).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(unseal(&got), PNG);
+    // Nobody else gets anything, or can take it away.
+    let b = s.join("ren").await;
+    assert_eq!(s.http.get(at(1)).bearer_auth(&b.token).send().await.unwrap().status(), 404);
+    let gone = |who: &Person| s.http.delete(format!("http://{}/v1/stickers/sets/{id}", s.base)).bearer_auth(&who.token).send();
+    gone(&b).await.unwrap();
+    assert_eq!(kept(&s).len(), 3);
+    assert_eq!(gone(&a).await.unwrap().status(), 200);
+    assert!(kept(&s).is_empty());
+    assert_eq!(s.http.get(at(1)).bearer_auth(&a.token).send().await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn who_has_fetched_them_is_not_rung_and_apple_is_told_no_more_than_needed() {
+    let (s, _) = start(vec![drawn()], "300").await;
+    let a = s.join("aoi").await;
+    register(&s, &a, "apple", "abcdef0123456789").await;
+    let (first, second) = ("a".repeat(32), "b".repeat(32));
+    s.post(&a.token, "/v1/stickers/sets", order(&first, &["眠る"])).await;
+    finished(&s, &a, &first).await;
+    assert_eq!(s.call(&a.token, reqwest::Method::DELETE, &format!("/v1/stickers/sets/{first}"), Value::Null).await.0, 200);
+    s.post(&a.token, "/v1/stickers/sets", order(&second, &["眠る"])).await;
+    finished(&s, &a, &second).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let sent = rung(&s);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].payload, json!({ "aps": { "alert": { "body": "スタンプができました。押すと見られます。" }, "sound": "default" }, "stickers": second }));
+
+    // Nobody comes for it.
+    chat_server::db::query("UPDATE sets SET at = at - 7 * 24 * 3600 * 1000").execute(&s.state.db).await.unwrap();
+    chat_server::close_now(&s.state).await.unwrap();
+    assert!(kept(&s).is_empty());
+    assert_eq!(s.call(&a.token, reqwest::Method::GET, &format!("/v1/stickers/sets/{second}"), Value::Null).await.0, 404);
+}
+
+#[tokio::test]
+async fn trouble_in_a_set_is_tried_again_and_then_costs_nothing() {
+    let refused = (503, json!({ "message": "rejected by the safety system" }));
+    let (s, seen) = start(vec![refused, (503, json!({})), drawn()], "300").await;
+    let a = s.join("aoi").await;
+    let (first, second) = ("a".repeat(32), "b".repeat(32));
+    s.post(&a.token, "/v1/stickers/sets", order(&first, &["だめなもの"])).await;
+    assert_eq!(finished(&s, &a, &first).await, json!(["refused"]));
+    s.post(&a.token, "/v1/stickers/sets", order(&second, &["眠る"])).await;
+    assert_eq!(finished(&s, &a, &second).await, json!(["done"]));
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(s.get(&a.token, "/v1/stickers").await["left"], 18);
+
+    let (s, seen) = start(vec![(503, json!({}))], "300").await;
+    let a = s.join("aoi").await;
+    s.post(&a.token, "/v1/stickers/sets", order(&first, &["眠る"])).await;
+    assert_eq!(finished(&s, &a, &first).await, json!(["failed"]));
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(s.get(&a.token, "/v1/stickers").await["left"], 20);
+    assert!(kept(&s).is_empty());
+}
+
+#[tokio::test]
+async fn a_set_must_fit_into_the_day_and_be_in_order() {
+    let (s, seen) = start(vec![drawn()], "5").await;
+    let a = s.join("aoi").await;
+    let id = "a".repeat(32);
+    let ask = |new: Value| s.post(&a.token, "/v1/stickers/sets", new);
+    assert_eq!(ask(order(&id, &["眠る"; 6])).await.0, 429);
+    assert_eq!(ask(order(&id, &["眠る"; 9])).await.0, 400);
+    assert_eq!(ask(order(&id, &[])).await.0, 400);
+    assert_eq!(ask(order(&id, &["眠る", " "])).await.0, 400);
+    assert_eq!(ask(order("../x", &["眠る"])).await.0, 400);
+    assert_eq!(ask(common::plus(order(&id, &["眠る"]), json!({ "key": "00" }))).await.0, 400);
+    assert!(kept(&s).is_empty() && seen.lock().unwrap().is_empty());
+    assert_eq!(s.get(&a.token, "/v1/stickers").await["left"], 5);
 }

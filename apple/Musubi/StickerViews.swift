@@ -137,7 +137,7 @@ struct StickerPicker: View {
             } message: { _ in Text("自分のスタンプから消えます。送ったものは、トークに残ります。") }
         }
         // One that is being made shows again.
-        .onAppear { if !store.maker.turns.isEmpty { making = true } }
+        .onAppear { if !store.maker.turns.isEmpty || store.maker.set?.isBusy == true { making = true } }
         #if os(iOS)
         .onChange(of: making) { if making { height = .large } }
         .presentationDetents([.medium, .large], selection: $height)

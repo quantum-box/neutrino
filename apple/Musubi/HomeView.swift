@@ -37,6 +37,19 @@ struct HomeView: View {
             if room.isEmpty { tab = .plans } else { (selection, tab) = (room, .talk) }
             reminders.opened = nil
         }
+        #if os(iOS)
+        .onChange(of: phase, initial: true) { StickerSet.isAway = phase == .background }
+        #endif
+        .sheet(isPresented: .init(get: { reminders.openedStickers }, set: { reminders.openedStickers = $0 })) {
+            NavigationStack {
+                Group {
+                    if let made = store.maker.set { StickerSetPage(set: made) { reminders.openedStickers = false } }
+                    else { ContentUnavailableView("作っているスタンプはありません", systemImage: "face.smiling", description: Text("できたスタンプは、トークのスタンプの画面にあります。")) }
+                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { reminders.openedStickers = false } } }
+            }
+            .frame(minWidth: 340, minHeight: 420)
+        }
         .onChange(of: visibleRoom, initial: true) {
             store.open(visibleRoom)
             reminders.looking = visibleRoom

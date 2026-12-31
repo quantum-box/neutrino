@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS stickers (
   plain BLOB,
   at INTEGER NOT NULL
 );
+-- The set that is being made, in the app's own words. What is not fetched yet can only be opened with a key in here.
+CREATE TABLE IF NOT EXISTS sticker_set (one INTEGER PRIMARY KEY CHECK (one = 1), text TEXT NOT NULL);
 ";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,18 @@ impl Vault {
 
     pub fn drop_sticker(&self, id: &str) -> Result<()> {
         self.0.execute("DELETE FROM stickers WHERE id = ?", [id])?;
+        Ok(())
+    }
+
+    pub fn sticker_set(&self) -> Result<Option<String>> {
+        Ok(self.0.query_row("SELECT text FROM sticker_set", [], |r| r.get(0)).optional()?)
+    }
+
+    pub fn keep_sticker_set(&self, set: Option<&str>) -> Result<()> {
+        match set {
+            Some(text) => self.0.execute("INSERT OR REPLACE INTO sticker_set (one, text) VALUES (1, ?)", [text])?,
+            None => self.0.execute("DELETE FROM sticker_set", [])?,
+        };
         Ok(())
     }
 }

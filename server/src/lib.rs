@@ -167,7 +167,10 @@ pub fn spawn_timer(state: State) {
                 if let Err(error) = accounts::close_due(&state).await {
                     tracing::error!(%error, "closing accounts failed");
                 }
+                painter::tidy(&state).await;
             }
+            // Also what an earlier run of the server left undone.
+            painter::start(&state).await;
             clock::sleep(Duration::from_secs(10)).await;
         }
     });
@@ -179,8 +182,9 @@ pub async fn wind_up(state: &State) {
     state.tasks.done(Duration::from_secs(4)).await;
 }
 
-/// Deletes the accounts whose time has come, without waiting for the timer.
+/// Deletes the accounts and stickers whose time has come, without waiting for the timer.
 pub async fn close_now(state: &State) -> db::Result<()> {
+    painter::tidy(state).await;
     accounts::close_due(state).await
 }
 

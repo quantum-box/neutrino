@@ -153,6 +153,11 @@ class Vault private constructor(val account: String, lock: Lock) {
     }
     fun dropSticker(id: String) { ask<_, Empty>("drop_sticker", mapOf("id" to id)) }
 
+    @Serializable private class SavedSet(val set: String? = null)
+    /** What [StickerSet] writes about itself. */
+    fun stickerSet(): String? = ask<_, SavedSet>("sticker_set", Empty()).set
+    fun keepStickerSet(set: String?) { ask<_, Empty>("keep_sticker_set", SavedSet(set)) }
+
     /** The encrypted chats in this file. */
     suspend fun talk(token: String?, person: String, device: String): Talk {
         val lock = Secrets.lock(account) ?: throw KeyError("vault")

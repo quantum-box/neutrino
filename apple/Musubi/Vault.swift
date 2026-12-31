@@ -187,6 +187,11 @@ final class Vault: Sendable {
     }
     func drop(sticker id: String) throws { let _: Empty = try ask("drop_sticker", ["id": id]) }
 
+    private struct SavedSet: Codable { let set: String? }
+    /// What `StickerSet` writes about itself.
+    func stickerSet() throws -> String? { let found: SavedSet = try ask("sticker_set", Empty()); return found.set }
+    func keep(stickerSet text: String?) throws { let _: Empty = try ask("keep_sticker_set", SavedSet(set: text)) }
+
     // MARK: Photos. These need no file.
 
     struct Sealed: Decodable, Sendable { let photo: Photo, sealed: Data }

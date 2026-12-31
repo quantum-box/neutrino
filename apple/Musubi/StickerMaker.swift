@@ -220,6 +220,7 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
 
     func begin(from base: OwnSticker?) {
         let known = about
+        set?.giveUp()
         forget()
         (about, self.base) = (known, base)
     }
@@ -268,8 +269,17 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     }
 
     /// One that is still being drawn comes first.
-    func openSet(of character: CGImage) {
-        if set?.isBusy != true, set?.character !== character { set = StickerSet(of: character) }
+    func openSet(of character: CGImage, _ store: Store) {
+        guard set?.isBusy != true, set?.character !== character else { return }
+        set?.stop()
+        set = StickerSet(of: character, store)
+    }
+
+    /// What was being made when the app ended.
+    func restore(_ saved: String, _ store: Store) {
+        guard set == nil else { return }
+        set = StickerSet.restore(saved, store)
+        set?.follow()
     }
 
     func set(words: String) {
@@ -314,7 +324,7 @@ struct StickerMakerPage: View {
         .inlineTitle()
         .navigationDestination(isPresented: $showsSet) { if let set = maker.set { StickerSetPage(set: set, close: close) } }
         // One that is being drawn shows again.
-        .onAppear { if maker.set?.isBusy == true { showsSet = true } }
+        .onAppear { if let now = maker.set, now.isBusy || now.isBegun && maker.turns.isEmpty { showsSet = true } }
         .toolbar {
             if !maker.turns.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
@@ -496,7 +506,7 @@ private struct DrawnTurn: View {
             VStack(alignment: .leading, spacing: 10) {
                 if isCurrent {
                     Button(store.maker.set?.isBusy == true ? "作っているセットを見る" : store.maker.set?.character === drawn.image ? "8枚セットを見る" : "このキャラで8枚セットを作る") {
-                        store.maker.openSet(of: drawn.image)
+                        store.maker.openSet(of: drawn.image, store)
                         showSet()
                     }
                     .buttonStyle(.borderedProminent).tint(theme.fill)

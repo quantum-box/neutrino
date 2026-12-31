@@ -288,5 +288,11 @@ fn stickers_of_my_own_are_kept() {
     v.salvage(&old, &KEY).unwrap();
     assert_eq!(look(&v), all);
     v.drop_sticker("b").unwrap();
+    assert_eq!(v.sticker_set().unwrap(), None);
+    v.keep_sticker_set(Some("one")).unwrap();
+    v.keep_sticker_set(Some("two")).unwrap();
+    assert_eq!(v.sticker_set().unwrap().as_deref(), Some("two"));
+    v.keep_sticker_set(None).unwrap();
+    assert_eq!(v.sticker_set().unwrap(), None);
     assert_eq!(v.stickers().unwrap().len(), 1);
 }

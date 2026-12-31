@@ -1168,6 +1168,7 @@ class Store {
         ledger = state.ledger
         savedDrafts = state.drafts
         stickers = maybe { vault.stickers() }.orEmpty()
+        maybe { vault.stickerSet() }?.let(maker::restore)
         drafts = state.drafts + drafts
         outgoing = state.outgoing + lost.map { it.copy(held = true) }
         if (opened.damaged) error = "この端末の控えが壊れていたか、なくなっていました。読めた分だけ残しましたが、これまでの会話、書きかけの文、送れていなかったメッセージに、欠けがあるかもしれません。"
@@ -1926,6 +1927,11 @@ class Store {
         if (Drawing.decode(png) != null) keep(drawn.title, png, null)
     }
     suspend fun aboutStickers(): StickerMaker.About = Api.call("GET", "/v1/stickers", token)
+    fun keepSet(set: String?): Boolean = kept { it.keepStickerSet(set) } != null
+    suspend fun order(order: StickerSet.Asked) { Api.call<Empty, _>("POST", "/v1/stickers/sets", token, order) }
+    suspend fun progress(id: String): StickerSet.Progress = Api.call("GET", "/v1/stickers/sets/$id", token)
+    suspend fun fetchSticker(id: String, n: Int): ByteArray = Api.bytes("GET", "/v1/stickers/sets/$id/$n", token, null)
+    suspend fun clearSet(id: String) { Api.call<Empty>("DELETE", "/v1/stickers/sets/$id", token) }
     suspend fun draw(wish: StickerMaker.Wish): ByteArray = Api.bytesFor("/v1/stickers", token, plain.encodeToString(wish))
 
     // The AI

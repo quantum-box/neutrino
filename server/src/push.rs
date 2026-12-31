@@ -35,6 +35,10 @@ pub const RESTART: &str = "アカウントをはじめ直す申し込みがあ�
 pub const DEVICE: &str = "新しい端末がログインを待っています。心当たりがなければ、許可しないでください。";
 pub const DELETION: &str = "アカウントの削除が予定されました。心当たりがなければ、アプリを開いて取り消してください。";
 
+/// An Android phone has these two itself.
+const MADE: &str = "スタンプができました。押すと見られます。";
+const UNMADE: &str = "スタンプを描けませんでした。押すと、もう一度試せます。";
+
 /// How rings reach phones.
 pub enum Way {
     Off,
@@ -302,6 +306,45 @@ pub fn warn(state: &State, user: &str, except: Option<&str>, name: &'static str,
             };
             send(&state, phone, "alert", payload, Some(name));
         }
+    });
+}
+
+/// Whether a ring has a way to this device.
+pub async fn reaches(state: &State, device: &Option<String>) -> db::Result<bool> {
+    let service: Option<String> = db::query_scalar("SELECT service FROM pushes WHERE device = ?").bind(device).fetch_optional(&state.db).await?;
+    Ok(match &state.push.way {
+        Way::Off => false,
+        Way::File(_) | Way::Memory(_) => service.is_some(),
+        Way::Real { apple, google } => service.is_some_and(|s| if s == Service::Google.name() { google.is_some() } else { apple.is_some() }),
+    })
+}
+
+/// The stickers that this device asked for are there, `made` of them. Unless it has fetched them by then.
+/// Apple and Google see that there are some, but not what is on them.
+pub fn stickers(state: &State, device: &str, set: &str, made: i64) {
+    if state.push.is_off() {
+        return;
+    }
+    let (state, device, set) = (state.clone(), device.to_owned(), set.to_owned());
+    state.clone().tasks.spawn(async move {
+        clock::sleep(state.push.wait).await;
+        let phone: db::Result<Option<Phone>> = db::query_as(
+            "SELECT p.device, p.service, p.token, p.key FROM pushes p JOIN devices d ON d.key = p.device AND d.active = 1 WHERE p.device = ? AND EXISTS (SELECT 1 FROM sets WHERE id = ?)",
+        )
+        .bind(&device)
+        .bind(&set)
+        .fetch_optional(&state.db)
+        .await;
+        let phone = match phone {
+            Ok(Some(phone)) => phone,
+            Ok(None) => return,
+            Err(error) => return tracing::error!(%error, "ringing"),
+        };
+        let payload = match phone.service() {
+            Service::Apple => json!({ "aps": { "alert": { "body": if made > 0 { MADE } else { UNMADE } }, "sound": "default" }, "stickers": set }),
+            Service::Google => json!({ "stickers": set, "made": made.to_string() }),
+        };
+        send(&state, phone, "alert", payload, None);
     });
 }
 

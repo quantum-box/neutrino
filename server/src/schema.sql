@@ -256,3 +256,14 @@ CREATE TABLE IF NOT EXISTS muted (user_id TEXT NOT NULL, room_id TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS asked (user_id TEXT PRIMARY KEY, day INTEGER NOT NULL, minute INTEGER NOT NULL, in_minute INTEGER NOT NULL, in_day INTEGER NOT NULL);
 -- How many stickers each person has had drawn on that day.
 CREATE TABLE IF NOT EXISTS painted (user_id TEXT PRIMARY KEY, day INTEGER NOT NULL, n INTEGER NOT NULL);
+-- Stickers that are drawn while the app is closed. What is asked for and what came of it lies in files.rs, sealed
+-- with a key that the device made. key is that one for as long as something is still to be drawn, and then empty.
+CREATE TABLE IF NOT EXISTS sets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, device TEXT NOT NULL, key TEXT NOT NULL, day INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS set_pieces (
+  set_id TEXT NOT NULL REFERENCES sets(id),
+  n INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('waiting', 'done', 'refused', 'failed')),
+  tries INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (set_id, n)
+);
+CREATE INDEX IF NOT EXISTS set_waiting ON set_pieces(set_id) WHERE state = 'waiting';

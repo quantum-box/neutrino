@@ -242,7 +242,7 @@ class StickerMaker(private val store: Store) {
         turns = emptyList(); wish = ""; photo = null; style = null; base = null; isBusy = false; about = null
     }
 
-    fun begin(from: OwnSticker?) { val known = about; forget(); about = known; base = from }
+    fun begin(from: OwnSticker?) { val known = about; set?.giveUp(); forget(); about = known; base = from }
 
     suspend fun look() { about = try { store.aboutStickers() } catch (e: CancellationException) { throw e } catch (_: Exception) { about } }
 
@@ -276,7 +276,10 @@ class StickerMaker(private val store: Store) {
     }
 
     /** One that is still being drawn comes first. */
-    fun openSet(character: Bitmap): Unit { if (set?.isBusy != true && set?.character !== character) set = StickerSet(store, character) }
+    fun openSet(character: Bitmap): Unit { if (set?.isBusy != true && set?.character !== character) { set?.stop(); set = StickerSet(store, character) } }
+
+    /** What was being made when the app ended. */
+    fun restore(saved: String) { if (set == null) set = StickerSet.restore(store, saved)?.also { it.follow() } }
 
     fun setWords(words: String) { val now = current ?: return; turns = turns.map { if (it === now) Turn.Drawn(now.image, words.trim()) else it } }
 
@@ -296,7 +299,7 @@ class StickerMaker(private val store: Store) {
     val maker = store.maker
     var leaving by remember { mutableStateOf(false) }
     val isLost = maker.isBusy || maker.set?.isBusy == true || maker.current?.isKept == false && maker.set?.isBegun != true
-    var showsSet by remember { mutableStateOf(maker.set?.isBusy == true) }
+    var showsSet by remember { mutableStateOf(maker.set?.let { it.isBusy || it.isBegun && maker.turns.isEmpty() } == true) }
     val set = maker.set.takeIf { showsSet }
     if (leaving) Confirm("新しく作りますか？", "ここまでのやりとりと、まだ加えていない絵は消えます。", "新しく作る", isDangerous = true, no = "やめる", onNo = { leaving = false }) { maker.begin(null) }
     Column(Modifier.fillMaxWidth().then(if (store.stickerAiAllowed) Modifier.fillMaxHeight(0.94f) else Modifier).imePadding()) {
