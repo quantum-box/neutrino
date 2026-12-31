@@ -1423,9 +1423,9 @@ class Store {
     // Talking
 
     /** Kept on this device before anything else, so that it cannot get lost on the way. */
-    fun send(body: String, roomId: String) {
+    fun send(body: String, roomId: String, kind: String = "") {
         if (roomId == desk?.id && body.points > MOST_ASKED) { error = TOO_LONG; return }
-        val item = Outgoing(UUID.randomUUID().toString(), roomId, body, now())
+        val item = Outgoing(UUID.randomUUID().toString(), roomId, body, now(), kind = kind)
         try {
             openVault()
             (vault ?: throw KeyError("vault")).queue(item)
@@ -1435,16 +1435,21 @@ class Store {
             return
         }
         outgoing = outgoing + item
-        savedDrafts = savedDrafts - roomId
-        drafts = drafts - roomId
+        if (kind.isEmpty()) {
+            savedDrafts = savedDrafts - roomId
+            drafts = drafts - roomId
+        }
         scope.launch { flush() }
         scope.launch { Reminders.askOnce() }
     }
 
+    /** Whatever is being written stays there. */
+    fun send(sticker: Sticker, roomId: String) = send(sticker.body, roomId, Sticker.KIND)
+
     val hasUnsent: Boolean get() = outgoing.isNotEmpty() || drafts.values.any { it.isNotEmpty() }
 
     fun retry(item: Outgoing) {
-        val new = Outgoing(UUID.randomUUID().toString(), item.roomId, item.body, now())
+        val new = Outgoing(UUID.randomUUID().toString(), item.roomId, item.body, now(), kind = item.kind)
         val vault = vault ?: return
         if (outgoing.none { it.id == item.id }) return
         try { vault.renew(item.id, new.id, new.createdAt) } catch (e: Exception) {
@@ -1504,7 +1509,7 @@ class Store {
                 }
                 try {
                     trust(item.roomId)
-                    talk.send(item.id, item.body, item.roomId, partners[item.roomId], desk = item.roomId == deskId)
+                    talk.send(item.id, item.body, item.roomId, partners[item.roomId], kind = item.kind, desk = item.roomId == deskId)
                     if (vault !== this.vault) return
                     waitingFor = waitingFor - item.roomId
                     partners[item.roomId]?.let { maybe { people.choose(listOf(it)) } }
@@ -2043,6 +2048,7 @@ class Store {
         return when (message.kind) {
             "" -> message.body
             "photo" -> "写真"
+            Sticker.KIND -> message.sticker?.let { Sticker.words(it) } ?: "スタンプ"
             "call" -> message.call?.text(message.senderId == me?.id) ?: "通話"
             "shown" -> {
                 val count = maybe { plain.decodeFromString<Map<String, Int>>(message.body)["count"] }

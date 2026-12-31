@@ -34,14 +34,16 @@ import kotlinx.serialization.Serializable
     /** What the secretary said. My own device wrote it down. */
     val answer: Answer? = null,
     val photo: Photo? = null,
+    /** Which one it is. This app may not have it yet. */
+    val sticker: String? = null,
     val call: CallLine? = null,
 ) {
     val id: String get() = "$senderId:$clientId"
     val isText: Boolean get() = kind.isEmpty()
     /** Someone's contribution, not just something that happened. */
-    val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || call != null
+    val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || sticker != null || call != null
     /** What it says, in words alone. */
-    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (call != null) "（${call.name}）" else body
+    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (sticker != null) "（${Sticker.words(sticker)}）" else if (call != null) "（${call.name}）" else body
 
     @Serializable data class Answer(
         /** The request it belongs to. */
@@ -175,7 +177,9 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 @Serializable data class Findings(val account: String, val name: String, val handle: String, val list: String, val sealed: String)
 
 /** A message this device has not finished sending. [held]: waits for me to decide, not for the network. */
-@Serializable data class Outgoing(val id: String, val roomId: String, val body: String, val createdAt: Long, val held: Boolean = false) {
+@Serializable data class Outgoing(val id: String, val roomId: String, val body: String, val createdAt: Long, val held: Boolean = false,
+                                    /** Empty for a text, or `sticker`. */ val kind: String = "") {
+    val sticker: String? get() = if (kind == Sticker.KIND) Sticker.id(body) else null
     /** "On my way" must not arrive hours later. After an hour I decide again. */
     val isOld: Boolean get() = now() - createdAt > 3_600_000
 }

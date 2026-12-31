@@ -86,6 +86,38 @@ fn what_i_sent_leaves_the_queue_only_when_my_message_arrives() {
 }
 
 #[test]
+fn a_sticker_waits_like_a_text_and_leaves_the_draft_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, broken) = (dir.path().join("v.db"), dir.path().join("v.broken"));
+    let kinds = |v: &Vault| v.outgoing().unwrap().into_iter().map(|o| (o.id, o.kind, o.held)).collect::<Vec<_>>();
+    let row = |id: &str, kind: &str, held| (id.to_string(), kind.to_string(), held);
+    let mut v = open(&path);
+    v.queue("x", "r", "まだ", 5).unwrap();
+    // A file from before there were stickers.
+    drop(v);
+    inside(&path).execute_batch("ALTER TABLE outgoing DROP COLUMN kind").unwrap();
+    std::fs::copy(&path, &broken).unwrap();
+    let mut v = open(&path);
+    v.draft("r", "書きかけ").unwrap();
+    v.queue_as("y", "r", "sticker", r#"{"id":"thanks"}"#, 6).unwrap();
+    assert_eq!(v.drafts().unwrap(), json!({ "r": "書きかけ" }));
+    for (kind, body) in [("sticker", "thanks"), ("sticker", r#"{"id":"../x"}"#), ("sticker", r#"{"id":""}"#), ("vote", "{}")] {
+        assert!(v.queue_as("z", "r", kind, body, 7).is_err(), "{kind} {body}");
+    }
+    v.hold("y").unwrap();
+    v.renew("y", "y2", 8).unwrap();
+    assert_eq!(kinds(&v), [row("x", "", false), row("y2", "sticker", false)]);
+    drop(v);
+    // Taken over from a damaged file, also from an old one.
+    let mut new = open(&dir.path().join("a.db"));
+    new.salvage(&path, &KEY).unwrap();
+    assert_eq!(kinds(&new), [row("x", "", true), row("y2", "sticker", true)]);
+    let mut new = open(&dir.path().join("b.db"));
+    new.salvage(&broken, &KEY).unwrap();
+    assert_eq!(kinds(&new), [row("x", "", true)]);
+}
+
+#[test]
 fn a_file_from_a_backup_is_noticed_and_sends_nothing_by_itself() {
     let dir = tempfile::tempdir().unwrap();
     let (path, copy) = (dir.path().join("v.db"), dir.path().join("copy"));

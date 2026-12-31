@@ -61,7 +61,12 @@ sealed interface Screen {
     data class ShowInvite(val code: Invite.Code) : Screen
     data object NewGroup : Screen
     data object Account : Screen
-    data object AddDevice : Screen
+    /** With the [key] from a link that opened the app. */
+    data class AddDevice(val key: String? = null) : Screen
+    data class AddBot(val code: String) : Screen {
+        /** Android keeps the names of open pages, and must not keep the bot's secret. */
+        override fun toString() = "AddBot(${code.hashCode()})"
+    }
 }
 
 class Nav {
@@ -134,7 +139,10 @@ class MainActivity : ComponentActivity() {
         if (intent.scheme == "call") return CallService.opened(intent)
         // Any app can send one, also with something in it that cannot be read.
         if (intent.scheme == "reminder" || intent.scheme == "message") maybe { intent.getStringExtra("room") }?.let { Reminders.opened = it }
-        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { Invite.code(it) }?.let { opened = it }
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { link ->
+            val invite = Invite.code(link)
+            if (invite != null) opened = invite else openedCode = OpenedCode.find(link)
+        }
     }
 
     suspend fun ask(name: String): Boolean = aboutPermission.ask { permission.launch(name) }
@@ -153,6 +161,8 @@ class MainActivity : ComponentActivity() {
             private set
         /** The invite that opened the app, until there is a store to take it. */
         var opened: Invite.Code? by mutableStateOf(null)
+        /** The same for a device or a bot. */
+        var openedCode: OpenedCode? by mutableStateOf(null)
     }
 }
 
@@ -172,6 +182,8 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
     }
     CompositionLocalProvider(LocalStore provides store, LocalNav provides nav) {
         LaunchedEffect(MainActivity.opened) { MainActivity.opened?.let { store.openedInvite = it; MainActivity.opened = null } }
+        // Only a device that is in use can add another one, or a bot.
+        LaunchedEffect(MainActivity.openedCode) { if (store.token == null || store.waiting) MainActivity.openedCode = null }
         // Whoever comes next begins at the start.
         LaunchedEffect(store.token == null || store.waiting) { if (store.token == null || store.waiting) nav.home() }
         if (store.token == null) SignInScreen() else if (store.waiting) WaitingScreen() else CallCover { Main(store, nav) }
@@ -190,6 +202,15 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
     LaunchedEffect(store) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { try { Connection.want("screen", true); awaitCancellation() } finally { Connection.want("screen", false) } } }
     LaunchedEffect(store.openedInvite) {
         store.openedInvite?.let { nav.home(); nav.tab = Nav.Tab.Talk; nav.open(Screen.ShowInvite(it)); store.openedInvite = null }
+    }
+    LaunchedEffect(MainActivity.openedCode) {
+        val screen = when (val code = MainActivity.openedCode) {
+            is OpenedCode.Device -> Screen.AddDevice(code.key)
+            is OpenedCode.Bot -> Screen.AddBot(code.code)
+            null -> return@LaunchedEffect
+        }
+        nav.home(); nav.tab = Nav.Tab.Talk; nav.open(screen)
+        MainActivity.openedCode = null
     }
     LaunchedEffect(Reminders.opened) {
         val room = Reminders.opened ?: return@LaunchedEffect
@@ -229,7 +250,8 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         is Screen.ShowInvite -> InviteScreen(top.code)
         Screen.NewGroup -> NewGroupScreen()
         Screen.Account -> AccountScreen()
-        Screen.AddDevice -> AddDeviceScreen()
+        is Screen.AddDevice -> AddDeviceScreen(top.key)
+        is Screen.AddBot -> AddBotScreen(top.code)
     }
 }
 

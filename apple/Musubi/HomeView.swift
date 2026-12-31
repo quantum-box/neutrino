@@ -30,6 +30,7 @@ struct HomeView: View {
             }
         }
         .onChange(of: store.openedInvite) { _, code in if code != nil { tab = .talk } }
+        .onChange(of: store.openedCode) { _, code in if code != nil { tab = .talk } }
         .onChange(of: reminders.opened, initial: true) { _, room in
             guard let room else { return }
             // One about a task belongs to no chat.
@@ -68,7 +69,7 @@ private struct TalkView: View {
     @State private var search = ""
 
     enum Sheet: Hashable, Identifiable {
-        case friend, group, account, devices, invite(Invite.Code)
+        case friend, group, account, devices, invite(Invite.Code), opened(OpenedCode)
         var id: Self { self }
     }
 
@@ -149,12 +150,29 @@ private struct TalkView: View {
                         AddDeviceView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { self.sheet = nil } } }
                     }
                     .frame(minWidth: 340, minHeight: 420)
+                case .opened(let code):
+                    NavigationStack {
+                        Group {
+                            switch code {
+                            case .device(let key): AddDeviceView(opened: key)
+                            case .bot(let code): AddBotView(opened: code)
+                            }
+                        }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { self.sheet = nil } } }
+                    }
+                    .frame(minWidth: 340, minHeight: 420)
+                    // Another code while this one is open starts afresh.
+                    .id(code)
+                    .onDisappear { if store.openedCode == code { store.openedCode = nil } }
                 }
             }
             .modifier(IntruderWarning())
         }
         .onChange(of: store.openedInvite, initial: true) { _, code in
             if let code { sheet = .invite(code) }
+        }
+        .onChange(of: store.openedCode, initial: true) { _, code in
+            if let code { sheet = .opened(code) }
         }
     }
 

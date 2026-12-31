@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.Group
@@ -256,6 +257,7 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
             if (message.card != null) CardView(message.card, room) { open(ChatDialog.Change(message.card)) }
             else if (message.answer != null) AnswerView(message, room)
             else if (message.photo != null) PhotoBubble(message, message.photo, mine, view)
+            else if (message.sticker != null) StickerBubble(message, message.sticker, mine)
             else if (message.call != null) CallBubble(message, message.call, room, mine)
             else Said(message, room, mine, canPost, open)
             // It failed, or the app was closed, or this was written on another device.
@@ -380,7 +382,8 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     val store = LocalStore.current
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(start = 48.dp, top = 2.dp), Arrangement.spacedBy(4.dp), Alignment.End) {
-        Box(Modifier.alpha(0.6f)) { Bubble(AnnotatedString(item.body), true) }
+        val sticker = item.sticker
+        Box(Modifier.alpha(0.6f)) { if (sticker != null) StickerImage(sticker) else Bubble(AnnotatedString(item.body), true) }
         val error = MaterialTheme.colorScheme.error
         if (item.held) Box {
             TextButton({ menu = true }, colors = ButtonDefaults.textButtonColors(contentColor = error)) { Icon(Icons.Default.Error, null, Modifier.size(18.dp)); Text("未送信", Modifier.padding(start = 6.dp)) }
@@ -402,6 +405,8 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     val tellsTyping = !room.isSecretary && room.members.none { it.isBot }
     var menu by remember { mutableStateOf(false) }
+    var stickers by remember { mutableStateOf(false) }
+    if (stickers) StickerPicker({ stickers = false }) { store.send(it, room.id) }
     val context = LocalContext.current.applicationContext
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { chosen ->
         // One by one: several large photos at once would take too much memory.
@@ -430,7 +435,8 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
             field = it
             if (isNew) store.draft(it.text, room.id)
             if (isNew && it.text.isNotBlank() && tellsTyping) store.sayTyping(room.id)
-        }, Modifier.weight(1f), placeholder = { Text(placeholder) }, maxLines = 6, shape = RoundedCornerShape(28.dp),
+        }, Modifier.weight(1f), placeholder = { Text(placeholder) }, maxLines = 6,
+            trailingIcon = if (open == null) null else ({ IconButton({ stickers = true }) { Icon(Icons.Outlined.EmojiEmotions, "スタンプ") } }), shape = RoundedCornerShape(28.dp),
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             colors = TextFieldDefaults.colors(focusedContainerColor = colors.received, unfocusedContainerColor = colors.received,
                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))

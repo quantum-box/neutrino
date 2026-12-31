@@ -198,6 +198,28 @@ fn a_photo_is_said_like_anything_else_and_keeps_its_key_to_itself() {
     assert_eq!(pad.room(&room)["last"]["photo"], last["photo"]);
 }
 
+/// It says only which one it is, and waits in the queue like a text.
+#[test]
+fn a_sticker_is_said_like_anything_else() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let with = hana.direct.get(&room).cloned();
+    let text = r#"{"id":"thanks"}"#;
+    hana.write(&room, "0", "着いたよ").unwrap();
+    hana.vault().queue_as("1", &room, "sticker", text, start_time()).unwrap();
+    // The answer got lost, so the app sends it again.
+    for _ in 0..2 {
+        hana.talk().send("1", &room, with.as_deref(), "sticker", text).unwrap();
+    }
+    assert!(hana.vault().outgoing().unwrap().is_empty());
+    assert!(hana.talk().send("2", &room, with.as_deref(), "sticker", r#"{"id":"<b>"}"#).is_err());
+    assert!(taro.sync().is_none());
+    assert_eq!(taro.screen(&room).into_iter().filter(|t| t != "[added]").collect::<Vec<_>>(), ["着いたよ", "[sticker]"]);
+    let seen = taro.room(&room);
+    assert_eq!((&seen["last"]["sticker"], &seen["last"]["body"], &seen["unread"]), (&json!("thanks"), &json!(""), &json!(2)));
+}
+
 #[test]
 fn a_message_that_waited_too_long_is_not_sent() {
     let w = Server::start();
