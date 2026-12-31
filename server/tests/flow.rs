@@ -179,7 +179,9 @@ async fn the_invite_page_escapes_names_and_searches_are_limited() {
         assert!(!page.text().await.unwrap().contains("<script"));
     }
     // No app is named unless the settings name one.
-    assert_eq!(s.http.get(format!("http://{}/.well-known/apple-app-site-association", s.base)).send().await.unwrap().status(), 404);
+    for name in ["apple-app-site-association", "assetlinks.json"] {
+        assert_eq!(s.http.get(format!("http://{}/.well-known/{name}", s.base)).send().await.unwrap().status(), 404);
+    }
 
     let mut last = 0;
     for _ in 0..31 {

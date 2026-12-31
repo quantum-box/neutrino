@@ -60,6 +60,20 @@ Google に見えるのは、いつ、どの端末に知らせたかだけ。本�
 | 「新しいメッセージ」とだけ出る | 端末からサーバーに届いていない。または、設定の「名前と本文を表示」がオフ |
 | 設定から「強制停止」した後は出ない | Android の決まり。アプリを1度開けば戻る |
 
+## 6. リンクでアプリを開く
+
+QR コードは https のリンクなので、カメラアプリで読むとアプリが開く。Android は、アプリを入れたときにサーバーの `/.well-known/assetlinks.json` を見て、このアプリにリンクを任せてよいか確かめる。
+
+- アプリは `-Pserver=https://...` で組み立てる。そのサーバーのリンクだけを受ける。
+- サーバーには `ANDROID_PACKAGE` と `ANDROID_CERTS` を渡す。`ANDROID_CERTS` は署名の鍵の SHA-256 で、2 の `keytool` で分かる。Google Play で配るときは、Play Console に出る鍵の値も足す。
+
+ブラウザーが開くときは、確かめた結果を見る。`verified` でなければ、サーバーを直してからやり直させる。
+
+```bash
+adb shell pm get-app-links com.quantumbox.neutrino
+adb shell pm verify-app-links --re-verify com.quantumbox.neutrino
+```
+
 ## 登録なしで試す
 
 開発用のビルドは、`google-services.json` がなければ Google の代わりに `ring.sh` から受け取る。

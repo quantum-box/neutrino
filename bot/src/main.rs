@@ -424,7 +424,7 @@ fn find_owner(place: &mut Place, line: &Line, key: &Key) -> Result<(), Stop> {
         for row in qr.render::<Dense1x2>().dark_color(Dense1x2::Dark).light_color(Dense1x2::Light).build().lines() {
             eprintln!("\x1b[30;107m{row}\x1b[0m");
         }
-        eprintln!("\n上の QR コードを、iPhone のカメラか、アプリの「アカウント」→「ボット」→「ボットを追加」で読み取ってください。");
+        eprintln!("\n上の QR コードを、スマホのカメラか、アプリの「アカウント」→「ボット」→「ボットを追加」で読み取ってください。");
         eprintln!("読み取れないときは、次の文字を貼り付けます。追加されるまで、ほかの人に見せないでください。\n\n{code}\n");
     }
     let greeting = loop {

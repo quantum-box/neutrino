@@ -133,7 +133,7 @@ object Keys {
 }
 
 /** A device's own code, shown on a device that waits to be let in. A link, so that the camera of
- * an iPhone can read it too. Here it is only read on the screen for adding a device. */
+ * a phone can read it too. It only leads to the question whether to add that device. */
 object DeviceCode {
     private val form = Regex("(?:musubi-device:|https?://[^/\\s?#]+/d#)([0-9a-f]{64})")
     fun text(key: String): String = "${Api.base}/d#$key"
@@ -145,6 +145,16 @@ object DeviceCode {
 object BotCode {
     private val form = Regex("(?:MUSUBI-BOT:|HTTPS?://[^/?#]+/B#)([0-9A-F]{320})")
     fun find(text: String): String? = text.filterNot { it.isWhitespace() }.uppercase().let(form::matchEntire)?.let { "MUSUBI-BOT:${it.groupValues[1]}" }
+}
+
+/** A device or a bot whose link opened the app. Nothing is added before the owner agrees. */
+sealed interface OpenedCode {
+    data class Device(val key: String) : OpenedCode
+    data class Bot(val code: String) : OpenedCode
+
+    companion object {
+        fun find(text: String): OpenedCode? = DeviceCode.key(text)?.let(::Device) ?: BotCode.find(text)?.let(::Bot)
+    }
 }
 
 /** What this device knows about people and chats, in one file per account. */
