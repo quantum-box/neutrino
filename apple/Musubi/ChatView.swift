@@ -128,18 +128,6 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             .padding(.horizontal, 16).padding(.top, 8)
                     }
-                    if let about = store.replying[room.id] {
-                        HStack {
-                            Quote(reply: about.quoted, me: me).frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityElement(children: .combine).accessibilityHint("返信を書いています")
-                            Button("返信をやめる", systemImage: "xmark") { store.replying[room.id] = nil }
-                                .labelStyle(.iconOnly).buttonStyle(.plain).frame(width: 44, height: 44).contentShape(.rect)
-                        }
-                        .padding(.leading, 14)
-                        .background(.background, in: .rect(cornerRadius: 21))
-                        .overlay { RoundedRectangle(cornerRadius: 21).stroke(.quaternary) }
-                        .padding(.horizontal, 12).padding(.top, 8)
-                    }
                     composer
                 }
             }
@@ -303,6 +291,7 @@ struct ChatView: View {
                     .accessibilityHidden(true)
             }
             content(message, mine: mine).frame(maxWidth: 480, alignment: mine ? .trailing : .leading)
+                .modifier(Answerable(canPost: canPost && (message.isText || message.photo != nil || message.sticker != nil), mine: mine) { store.replying[room.id] = message })
             if !message.reactions.isEmpty { Reactions(message: message, me: me) }
             if room.isSecretary, store.thinking == nil, store.online, store.isUnanswered(message) {
                 // It failed, or the app was closed, or this was written on another device.
@@ -341,17 +330,17 @@ struct ChatView: View {
 
     private func bubble(_ message: Message, mine: Bool) -> some View {
         let about = message.reply.map { "、\($0.of == me ? "自分" : store.user($0.of).name)の「\($0.words)」への返信" } ?? ""
-        return VStack(alignment: .leading, spacing: 6) {
+        return Stacked {
             if let reply = message.reply {
-                Button { if let seq = reply.seq { show(seq) } } label: { Quote(reply: reply, me: me).contentShape(.rect) }
+                Button { if let seq = reply.seq { show(seq) } } label: { Quote(reply: reply, mine: mine, roomId: room.id, me: me).contentShape(.rect) }
                     .buttonStyle(.plain).disabled(reply.seq == nil).accessibilityHidden(true)
             }
-            Text(message.body.linked(underlined: mine))
+            Text(message.body.linked(underlined: mine)).padding(.horizontal, message.reply == nil ? 0 : 8)
                 .accessibilityLabel("\(mine ? "自分" : store.user(message.senderId).name)\(about)、\(message.body)")
                 .accessibilityValue(message.date.clock)
                 .accessibilityActions { if let seq = message.reply?.seq { Button("元のメッセージを見る") { show(seq) } } }
         }
-        .modifier(Bubble(mine: mine))
+        .modifier(Bubble(mine: mine, hasQuote: message.reply != nil))
         .contextMenu { menu(message, mine: mine) }
     }
 
@@ -386,15 +375,15 @@ struct ChatView: View {
         VStack(alignment: .trailing, spacing: 4) {
             Group {
                 if let sticker = item.sticker { StickerImage(id: sticker) } else {
-                    VStack(alignment: .leading, spacing: 6) {
+                    Stacked {
                         // From what is on screen: it will be looked up again once it is out.
                         if let about = item.reply {
                             Quote(reply: store.messages[room.id]?.first { $0.clientId == about.to && $0.senderId == about.of }?.quoted
-                                  ?? .init(to: about.to, of: about.of, seq: nil, kind: "unknown", body: ""), me: me)
+                                  ?? .init(to: about.to, of: about.of, seq: nil, kind: "unknown", body: ""), mine: true, roomId: room.id, me: me)
                         }
-                        Text(item.words)
+                        Text(item.words).padding(.horizontal, item.reply == nil ? 0 : 8)
                     }
-                    .modifier(Bubble(mine: true))
+                    .modifier(Bubble(mine: true, hasQuote: item.reply != nil))
                 }
             }
             .opacity(0.6)
@@ -438,32 +427,58 @@ struct ChatView: View {
                 .frame(width: 42, height: 42).contentShape(.circle)
                 .modifier(Floating(shape: .circle))
             }
-            HStack(alignment: .bottom, spacing: 4) {
-                TextField(room.isSecretary ? "秘書に頼む" : "メッセージ", text: text, axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(1...6)
-                    .padding(.leading, 16).padding(.vertical, 10)
-                    .focused($focused)
-                    .onChange(of: text.wrappedValue) { if focused, !trimmed.isEmpty, !room.isSecretary, bot == nil { store.sayTyping(in: room.id) } }
-                    #if os(macOS)
-                    .onSubmit(send)
-                    #endif
-                if canPost {
-                    Button("スタンプ", systemImage: "face.smiling") { sheet = .stickers }
-                        .labelStyle(.iconOnly).font(.title2).buttonStyle(.plain).foregroundStyle(.secondary)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .frame(width: 36, height: 42).contentShape(.rect)
+            // One shape: what is answered belongs to what is being written.
+            VStack(spacing: 0) {
+                if let about = store.replying[room.id] {
+                    answering(about)
+                    Divider().padding(.horizontal, 16)
                 }
-                Button("送信", systemImage: "arrow.up.circle.fill", action: send)
-                    .labelStyle(.iconOnly).font(.title).buttonStyle(.plain)
-                    .symbolRenderingMode(.palette).foregroundStyle(.white, theme.fill)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .frame(width: 44, height: 42)
-                    .opacity(trimmed.isEmpty ? 0 : 1)
-                    .disabled(trimmed.isEmpty)
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField(room.isSecretary ? "秘書に頼む" : "メッセージ", text: text, axis: .vertical)
+                        .textFieldStyle(.plain).lineLimit(1...6)
+                        .padding(.leading, 16).padding(.vertical, 10)
+                        .focused($focused)
+                        .onChange(of: text.wrappedValue) { if focused, !trimmed.isEmpty, !room.isSecretary, bot == nil { store.sayTyping(in: room.id) } }
+                        #if os(macOS)
+                        .onSubmit(send)
+                        #endif
+                    if canPost {
+                        Button("スタンプ", systemImage: "face.smiling") { sheet = .stickers }
+                            .labelStyle(.iconOnly).font(.title2).buttonStyle(.plain).foregroundStyle(.secondary)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .frame(width: 36, height: 42).contentShape(.rect)
+                    }
+                    Button("送信", systemImage: "arrow.up.circle.fill", action: send)
+                        .labelStyle(.iconOnly).font(.title).buttonStyle(.plain)
+                        .symbolRenderingMode(.palette).foregroundStyle(.white, theme.fill)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width: 44, height: 42)
+                        .opacity(trimmed.isEmpty ? 0 : 1)
+                        .disabled(trimmed.isEmpty)
+                }
             }
             .modifier(Floating(shape: .rect(cornerRadius: 21)))
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    /// What the text will answer. A tap goes there.
+    private func answering(_ message: Message) -> some View {
+        HStack(spacing: 4) {
+            Button { show(message.seq) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrowshape.turn.up.left").foregroundStyle(theme.accent).accessibilityHidden(true)
+                    QuoteWords(reply: message.quoted, title: message.senderId == me ? "自分に返信" : "\(store.user(message.senderId).name)さんに返信", mark: theme.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    QuotePicture(reply: message.quoted, roomId: room.id)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityHint("元のメッセージを見る")
+            Button("返信をやめる", systemImage: "xmark") { store.replying[room.id] = nil }
+                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .padding(.leading, 16).padding(.vertical, 6)
     }
 
     /// One by one: several large photos at once would take too much memory.
@@ -530,21 +545,165 @@ private struct Unfriend: ViewModifier {
     }
 }
 
-/// Who said what is answered, and the beginning of it.
+/// Who said what is answered, and the beginning of it, set apart from the answer.
 private struct Quote: View {
     @Environment(Store.self) private var store
-    let reply: Message.Reply, me: String
+    @Environment(\.theme) private var theme
+    let reply: Message.Reply, mine: Bool, roomId: String, me: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            QuoteWords(reply: reply, title: reply.of == me ? "自分" : store.user(reply.of).name, mark: mark)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            QuotePicture(reply: reply, roomId: roomId)
+        }
+        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
+        .background(mine ? AnyShapeStyle(theme.bubbleText.opacity(0.16)) : AnyShapeStyle(.background.opacity(0.6)))
+        .overlay(alignment: .leading) { Rectangle().fill(mark).frame(width: 4) }
+        .clipShape(.rect(cornerRadius: 12))
+    }
+
+    private var mark: Color { mine ? theme.bubbleText : theme.accent }
+}
+
+private struct QuoteWords: View {
+    let reply: Message.Reply, title: String, mark: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(reply.of == me ? "自分" : store.user(reply.of).name).font(.caption.bold()).lineLimit(1)
-            Text(reply.words).font(.footnote).lineLimit(2).opacity(0.85)
+            Text(title).font(.caption.bold()).foregroundStyle(mark).lineLimit(1)
+            Text(reply.words).font(.footnote).lineLimit(2).opacity(0.8)
         }
-        .padding(.leading, 11)
-        .overlay(alignment: .leading) { Capsule().frame(width: 3).opacity(0.5) }
         .fixedSize(horizontal: false, vertical: true)
     }
 }
+
+/// The photo or sticker that is answered, if this device has it. The words beside it say what it is.
+private struct QuotePicture: View {
+    @Environment(Store.self) private var store
+    let reply: Message.Reply, roomId: String
+    @State private var image: CGImage?
+
+    private var photo: Photo? {
+        reply.kind == "photo" ? store.messages[roomId]?.first { $0.clientId == reply.to && $0.senderId == reply.of }?.photo : nil
+    }
+
+    var body: some View {
+        if reply.kind == Sticker.kind, Sticker.known(reply.body) != nil {
+            Image("Stickers/\(reply.body)").resizable().scaledToFit().frame(width: 40, height: 40).accessibilityHidden(true)
+        } else if let photo {
+            // It keeps its place while the photo loads.
+            Color.received
+                .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+                .frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
+                .task(id: "\(photo.file):\(store.online)") {
+                    if let found = try? await Photos.image(photo, room: roomId, token: store.token, longest: 200) { image = found }
+                }
+        }
+    }
+}
+
+/// One above the other, both as wide as the wider one.
+private struct Stacked: Layout {
+    private let spacing: CGFloat = 6
+
+    private func width(_ proposal: ProposedViewSize, _ parts: Subviews) -> CGFloat {
+        min(proposal.width ?? .infinity, parts.map { $0.sizeThatFits(.unspecified).width.rounded(.up) }.max() ?? 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // As narrow as its lines, where it stands alone.
+        if subviews.count == 1 { return subviews[0].sizeThatFits(proposal) }
+        let width = width(proposal, subviews)
+        let heights = subviews.map { $0.sizeThatFits(.init(width: width, height: nil)).height }
+        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(heights.count - 1, 0)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for part in subviews {
+            let given = ProposedViewSize(width: bounds.width, height: nil)
+            part.place(at: CGPoint(x: bounds.minX, y: y), proposal: given)
+            y += part.sizeThatFits(given).height + spacing
+        }
+    }
+}
+
+/// Pulled to the left, it is answered. The other way is how one goes back.
+private struct Answerable: ViewModifier {
+    @Environment(\.theme) private var theme
+    let canPost: Bool, mine: Bool
+    let answer: () -> Void
+    @State private var pulled: CGFloat = 0
+    private static let enough: CGFloat = 56
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if canPost {
+            content
+                .offset(x: pulled)
+                // As wide as the chat, so that a short message is as easy to catch as a long one.
+                .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+                .background(alignment: .trailing) { if pulled < 0 { arrow } }
+                .contentShape(.rect)
+                .gesture(PullLeft { pulled = max(min($0, 0), -Self.enough * 1.25) } ended: { isDone in
+                    if isDone, isEnough { answer() }
+                    withAnimation(.snappy) { pulled = 0 }
+                })
+                .sensoryFeedback(.impact, trigger: isEnough) { _, now in now }
+        } else { content }
+        #else
+        content
+        #endif
+    }
+
+    private var isEnough: Bool { pulled <= -Self.enough }
+
+    private var arrow: some View {
+        let part = min(-pulled / Self.enough, 1)
+        return Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 15))
+            .foregroundStyle(isEnough ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+            .frame(width: 36, height: 36)
+            .background(isEnough ? theme.fill : .received, in: .circle)
+            .scaleEffect(0.6 + 0.4 * part).opacity(part).accessibilityHidden(true)
+    }
+}
+
+#if os(iOS)
+/// Leaves up and down to the list.
+private struct PullLeft: UIGestureRecognizerRepresentable {
+    let moved: (CGFloat) -> Void
+    let ended: (Bool) -> Void
+
+    init(moved: @escaping (CGFloat) -> Void, ended: @escaping (Bool) -> Void) { (self.moved, self.ended) = (moved, ended) }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let speed = pan.velocity(in: pan.view)
+            return speed.x < 0 && -speed.x > abs(speed.y) * 1.5
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        switch pan.state {
+        case .began, .changed: moved(pan.translation(in: pan.view).x)
+        case .ended: ended(true)
+        case .cancelled, .failed: ended(false)
+        default: break
+        }
+    }
+}
+#endif
 
 /// Below what they are about. A tap tells who they are from.
 private struct Reactions: View {
@@ -587,9 +746,10 @@ private struct Reactions: View {
 private struct Bubble: ViewModifier {
     @Environment(\.theme) private var theme
     let mine: Bool
+    var hasQuote = false
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            .padding(.horizontal, hasQuote ? 6 : 14).padding(.top, hasQuote ? 6 : 8).padding(.bottom, 8)
             .foregroundStyle(mine ? theme.bubbleText : .primary)
             .tint(mine ? theme.bubbleLink : theme.accent)
             .background(mine ? theme.bubble : .received, in: .rect(cornerRadius: 18))
