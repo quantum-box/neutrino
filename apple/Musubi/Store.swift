@@ -1872,7 +1872,7 @@ final class Store {
 
     /// `plain`: without the words, if that is known.
     @discardableResult func keep(_ title: String, picture: Data, plain: Data?) -> Bool {
-        kept { try $0.keep(sticker: title, picture: picture, plain: plain); stickers = try $0.stickers() } != nil
+        kept { vault throws -> Void in try vault.keep(sticker: title, picture: picture, plain: plain); stickers = try vault.stickers() } != nil
     }
 
     func drop(_ sticker: OwnSticker) { _ = kept { try $0.drop(sticker: sticker.id); stickers = try $0.stickers() } }
@@ -1892,7 +1892,7 @@ final class Store {
         }
     }
 
-    func aboutStickers() async throws -> StickerMaker.About { try await API.call("/v1/stickers", token: token) }
+    func aboutStickers() async throws -> StickerMaker.About { try await API.call("GET", "/v1/stickers", token: token) }
     func draw(_ wish: StickerMaker.Wish) async throws -> Data { try await API.fetch("/v1/stickers", token: token, for: wish) }
 
     // MARK: The AI
