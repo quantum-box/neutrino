@@ -92,8 +92,9 @@ struct ChatView: View {
             readBefore = store.room(room.id)?.reads[me] ?? 0
             try? await Task.sleep(for: .milliseconds(50))
             if store.jump?.room == room.id { return jump() }
-            position.scrollTo(edge: .bottom)
             lookForNew()
+            // Both at once would end at the bottom.
+            if target == nil { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: store.jump) { jump() }
         .onChange(of: messages.last?.seq) { lookForNew() }
