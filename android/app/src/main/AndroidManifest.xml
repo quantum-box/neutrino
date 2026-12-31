@@ -33,6 +33,17 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="musubi" />
             </intent-filter>
+            <!-- What the QR codes point to. The server names this app and the key that signs it, so no other app can claim them. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="${linkHost}" />
+                <data android:pathPrefix="/i/" />
+                <data android:path="/d" />
+                <data android:path="/b" />
+            </intent-filter>
         </activity>
         <!-- Nothing is told to Google before the person allows notifications. -->
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />

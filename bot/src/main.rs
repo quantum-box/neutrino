@@ -417,12 +417,14 @@ fn find_owner(place: &mut Place, line: &Line, key: &Key) -> Result<(), Stop> {
     let bot = Bot::read(&code).map_err(bad)?;
     let mut greeting = line.wait_to_sign_in(key)?;
     if greeting.is_none() {
-        let qr = QrCode::with_error_correction_level(code.as_bytes(), EcLevel::L).map_err(|_| Stop::new("QR コードを作れませんでした"))?;
+        // A link, so that a phone's camera opens the app. The secret stays behind the #, which is never sent.
+        let link = format!("{}/b#{}", line.server, code.rsplit(':').next().unwrap_or_default());
+        let qr = QrCode::with_error_correction_level(link.as_bytes(), EcLevel::L).map_err(|_| Stop::new("QR コードを作れませんでした"))?;
         // Dark on light, whatever the colours of the window are.
         for row in qr.render::<Dense1x2>().dark_color(Dense1x2::Dark).light_color(Dense1x2::Light).build().lines() {
             eprintln!("\x1b[30;107m{row}\x1b[0m");
         }
-        eprintln!("\nアプリの「アカウント」→「ボット」→「ボットを追加」で、上の QR コードを読み取ってください。");
+        eprintln!("\n上の QR コードを、スマホのカメラか、アプリの「アカウント」→「ボット」→「ボットを追加」で読み取ってください。");
         eprintln!("読み取れないときは、次の文字を貼り付けます。追加されるまで、ほかの人に見せないでください。\n\n{code}\n");
     }
     let greeting = loop {

@@ -36,6 +36,8 @@ final class Store {
     var error: String?
     /// The invite link that opened the app, kept through sign-up until it is shown.
     var openedInvite: Invite.Code?
+    /// The same for a device or a bot, but only while signed in.
+    var openedCode: OpenedCode?
 
     private(set) var keys: MyKeys?
     /// My own list, once its signatures were checked. The names and dates in `keys` are only the server's word.

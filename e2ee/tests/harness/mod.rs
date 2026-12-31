@@ -119,8 +119,10 @@ impl Server {
         });
         let mut me = Self { child, base: format!("http://127.0.0.1:{port}"), codes: Mutex::new(codes), dir };
         for _ in 0..200 {
-            if me.http("").call("GET", "/health", None).0 == 200 {
-                return Some(me);
+            if me.http("").call("GET", "/health", None).0 == 200 && me.has_begun() {
+                // When another server took the port first, that one has answered, and this one is about to end.
+                std::thread::sleep(Duration::from_millis(100));
+                return me.child.try_wait().unwrap().is_none().then_some(me);
             }
             if me.child.try_wait().unwrap().is_some() {
                 return None;
@@ -128,6 +130,15 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
         None
+    }
+
+    /// Whether this very server has made its tables.
+    fn has_begun(&self) -> bool {
+        rusqlite::Connection::open_with_flags(self.dir.path().join("server.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .and_then(|db| {
+                db.busy_timeout(Duration::from_secs(5))?;
+                db.query_row("SELECT count(*) FROM sms", [], |_| Ok(()))
+            }).is_ok()
     }
 
     pub fn http(&self, token: &str) -> Http {
