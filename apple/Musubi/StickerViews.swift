@@ -131,7 +131,7 @@ struct StickerPicker: View {
             .navigationTitle("スタンプ")
             .inlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
-            .navigationDestination(isPresented: $making) { StickerMakerPage { store.send($0, to: room); dismiss() } }
+            .navigationDestination(isPresented: $making) { StickerMakerPage(send: { store.send($0, to: room); dismiss() }, close: { dismiss() }) }
             .confirmationDialog("このスタンプを削除しますか？", isPresented: .init(get: { dropping != nil }, set: { if !$0 { dropping = nil } }), titleVisibility: .visible, presenting: dropping) { sticker in
                 Button("削除", role: .destructive) { store.drop(sticker) }
             } message: { _ in Text("自分のスタンプから消えます。送ったものは、トークに残ります。") }

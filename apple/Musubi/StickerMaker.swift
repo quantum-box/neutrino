@@ -192,6 +192,8 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     var base: OwnSticker?
     private(set) var isBusy = false
     private(set) var about: About?
+    /// The set that is being made of one character.
+    private(set) var set: StickerSet?
     @ObservationIgnored private var job: Task<Void, Never>?
 
     /// The one that the next wish changes.
@@ -210,6 +212,8 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     func forget() {
         job?.cancel()
         job = nil
+        set?.stop()
+        set = nil
         (turns, wish, photo, style, base) = ([], "", nil, nil, nil)
         (isBusy, about) = (false, nil)
     }
@@ -263,6 +267,11 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
         turns[at].what = .drawn(drawn)
     }
 
+    /// One that is still being drawn comes first.
+    func openSet(of character: CGImage) {
+        if set?.isBusy != true, set?.character !== character { set = StickerSet(of: character) }
+    }
+
     func set(words: String) {
         guard let now = current else { return }
         change(now.id) { $0 = Drawn(image: $0.image, words: words.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -287,25 +296,29 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
 
 struct StickerMakerPage: View {
     @Environment(Store.self) private var store
-    let send: (OwnSticker) -> Void
+    let send: (OwnSticker) -> Void, close: () -> Void
     @State private var leaving = false
+    @State private var showsSet = false
 
     private var maker: StickerMaker { store.maker }
 
     var body: some View {
         Group {
             if store.stickerAiAllowed {
-                MakerTalk(send: send)
+                MakerTalk(send: send) { showsSet = true }
                     .safeAreaInset(edge: .bottom, spacing: 0) { MakerInput(maker: maker) }
                     .task { await maker.look(store) }
             } else { StickerConsent { store.stickerAiAllowed = true } }
         }
         .navigationTitle("スタンプを作る")
         .inlineTitle()
+        .navigationDestination(isPresented: $showsSet) { if let set = maker.set { StickerSetPage(set: set, close: close) } }
+        // One that is being drawn shows again.
+        .onAppear { if maker.set?.isBusy == true { showsSet = true } }
         .toolbar {
             if !maker.turns.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("新しく作る") { if maker.isBusy || maker.current?.drawn.isKept == false { leaving = true } else { maker.begin(from: nil) } }
+                    Button("新しく作る") { if maker.isBusy || maker.set?.isBusy == true || maker.current?.drawn.isKept == false && maker.set?.isBegun != true { leaving = true } else { maker.begin(from: nil) } }
                 }
             }
         }
@@ -328,7 +341,7 @@ private struct StickerConsent: View {
                 Label("もとにするスタンプの絵", systemImage: "face.smiling")
             } header: { Text("AI に渡るもの") } footer: { Text("友だちとのトークの内容や、名前は渡しません。写真は、撮影場所などの情報を落としてから渡します。") }
             Section {
-                Text("渡したものは、このアプリのサーバーを通って、AI を提供する米国の OpenAI 社に届きます。サーバーには残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
+                Text("渡したものは、このアプリのサーバーと、AI への中継をする Tachyon を通って、AI を提供する米国の OpenAI 社に届きます。サーバーと Tachyon には残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
                 Text("13歳未満の方は使えません。13歳未満の子どもが写った写真も使えません。ほかの人が写った写真は、その人に確かめてから使ってください。")
             }
             Section {
@@ -347,7 +360,7 @@ private struct FromAi: ViewModifier {
 private struct MakerTalk: View {
     @Environment(Store.self) private var store
     @Environment(\.theme) private var theme
-    let send: (OwnSticker) -> Void
+    let send: (OwnSticker) -> Void, showSet: () -> Void
     @State private var position = ScrollPosition(edge: .top)
 
     private var maker: StickerMaker { store.maker }
@@ -390,7 +403,7 @@ private struct MakerTalk: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 48)
         case .drawn(let drawn):
-            DrawnTurn(drawn: drawn, isCurrent: turn.id == maker.current?.id)
+            DrawnTurn(drawn: drawn, isCurrent: turn.id == maker.current?.id, showSet: showSet)
         case .told(let text, let isTrouble, let kept):
             VStack(alignment: .leading, spacing: 6) {
                 Text(text).foregroundStyle(isTrouble ? AnyShapeStyle(.red) : AnyShapeStyle(.primary)).modifier(FromAi())
@@ -463,7 +476,7 @@ private struct MakerTalk: View {
 private struct DrawnTurn: View {
     @Environment(Store.self) private var store
     @Environment(\.theme) private var theme
-    let drawn: StickerMaker.Drawn, isCurrent: Bool
+    let drawn: StickerMaker.Drawn, isCurrent: Bool, showSet: () -> Void
     @State private var shown: CGImage?
     @State private var keeping = false
     @State private var writing = false
@@ -480,16 +493,24 @@ private struct DrawnTurn: View {
                     let made = await Task.detached { Drawing.sticker(image, words: words) }.value
                     if !Task.isCancelled { shown = made }
                 }
-            HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 if isCurrent {
-                    if !drawn.isKept {
-                        Button("スタンプに加える") {
-                            keeping = true
-                            Task { await store.maker.keep(store); keeping = false }
-                        }
-                        .buttonStyle(.borderedProminent).tint(theme.fill).disabled(keeping)
+                    Button(store.maker.set?.isBusy == true ? "作っているセットを見る" : store.maker.set?.character === drawn.image ? "8枚セットを見る" : "このキャラで8枚セットを作る") {
+                        store.maker.openSet(of: drawn.image)
+                        showSet()
                     }
-                    Button(drawn.words.isEmpty ? "文字を入れる" : "文字を変える") { (words, writing) = (drawn.words, true) }.buttonStyle(.borderless)
+                    .buttonStyle(.borderedProminent).tint(theme.fill)
+                    HStack(spacing: 16) {
+                        if !drawn.isKept {
+                            Button("この1枚を加える") {
+                                keeping = true
+                                Task { await store.maker.keep(store); keeping = false }
+                            }
+                            .disabled(keeping)
+                        }
+                        Button(drawn.words.isEmpty ? "文字を入れる" : "文字を変える") { (words, writing) = (drawn.words, true) }
+                    }
+                    .buttonStyle(.borderless)
                 } else {
                     Button("この絵に戻す") { store.maker.goBack(to: drawn) }.buttonStyle(.borderless)
                 }

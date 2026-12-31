@@ -1,6 +1,6 @@
 //! Stickers that people have drawn for them. The device sends a wish in words, and maybe a sticker of
-//! its owner's or a photo to go by, and gets one picture back. Neither is stored or logged here, and the painter,
-//! OpenAI, is not told who asks. The words on a sticker are put there by the device.
+//! its owner's or a photo to go by, and gets one picture back. Neither is stored or logged here. The painter is
+//! OpenAI, asked through Tachyon's model gateway, and neither is told who asks. The words on a sticker are put there by the device.
 use std::time::Duration;
 
 use axum::{extract::State as Ctx, http::{header, StatusCode}, response::{IntoResponse, Response}, Json};
@@ -14,6 +14,7 @@ use crate::{
     clock, db, now_ms, State,
 };
 
+/// Unless `STICKERS_MODEL` says otherwise.
 const MODEL: &str = "gpt-image-2.5-flare";
 /// Of one person. Each picture costs money.
 const PER_DAY: i64 = 20;
@@ -38,6 +39,9 @@ struct Way {
     http: reqwest::Client,
     host: String,
     key: String,
+    /// Whose money it is.
+    tenant: String,
+    model: String,
 }
 
 enum Failure {
@@ -50,10 +54,12 @@ enum Failure {
 impl Painter {
     /// `set`: the settings by name.
     pub fn new(set: impl Fn(&str) -> Option<String>) -> Self {
-        let way = set("OPENAI_API_KEY").map(|key| Way {
+        let way = set("TACHYON_API_KEY").zip(set("TACHYON_TENANT_ID")).map(|(key, tenant)| Way {
             http: reqwest::Client::new(),
-            host: set("OPENAI_HOST").unwrap_or_else(|| "https://api.openai.com".into()).trim_end_matches('/').into(),
+            host: set("TACHYON_HOST").unwrap_or_else(|| "https://api.n1.tachy.one".into()).trim_end_matches('/').into(),
             key,
+            tenant,
+            model: set("STICKERS_MODEL").unwrap_or_else(|| MODEL.into()),
         });
         Self { way, all_per_day: set("STICKERS_PER_DAY").and_then(|n| n.parse().ok()).unwrap_or(ALL_PER_DAY) }
     }
@@ -112,40 +118,27 @@ fn prompt(wish: &str, style: Option<Style>, from: Option<&[u8]>) -> String {
     text + &format!("\nWhat the person wishes for, usually in Japanese: {}", json!(wish))
 }
 
-/// A form with a file. Put together here, as the library cannot do it on Cloudflare in the same way.
-fn form(fields: &[(&str, &str)], picture: &[u8]) -> (String, Vec<u8>) {
-    let edge = format!("edge-{}", uuid::Uuid::new_v4().simple());
-    let mut body = vec![];
-    let (name, kind) = if picture.starts_with(JPEG) { ("photo.jpg", "image/jpeg") } else { ("sticker.png", "image/png") };
-    for (name, value) in fields {
-        body.extend(format!("--{edge}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").into_bytes());
-    }
-    body.extend(format!("--{edge}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"{name}\"\r\nContent-Type: {kind}\r\n\r\n").into_bytes());
-    body.extend(picture);
-    body.extend(format!("\r\n--{edge}--\r\n").into_bytes());
-    (format!("multipart/form-data; boundary={edge}"), body)
-}
-
 impl Way {
     async fn draw(&self, prompt: &str, from: Option<&[u8]>) -> Result<Vec<u8>, Failure> {
         let broken = |what: &str| Failure::Broken(what.into());
-        let look = [("model", MODEL), ("prompt", prompt), ("size", "1024x1024"), ("quality", "medium"), ("background", "transparent"), ("output_format", "png")];
-        let ask = match from {
-            None => self.http.post(format!("{}/v1/images/generations", self.host)).json(&look.into_iter().collect::<std::collections::HashMap<_, _>>()),
-            Some(picture) => {
-                let (kind, body) = form(&look, picture);
-                self.http.post(format!("{}/v1/images/edits", self.host)).header(header::CONTENT_TYPE, kind).body(body)
-            }
-        };
-        let answer = ask.bearer_auth(&self.key).send().await.map_err(|_| broken("cannot be reached"))?;
-        let status = answer.status().as_u16();
-        let said: Value = answer.json().await.map_err(|_| Failure::Broken(format!("no JSON, {status}")))?;
-        if status != 200 {
-            let code = said["error"]["code"].as_str().unwrap_or_default();
-            return Err(if matches!(code, "moderation_blocked" | "content_policy_violation") { Failure::Refused } else { Failure::Broken(format!("{status}")) });
+        let mut look = json!({ "model": self.model, "prompt": prompt, "size": "1024x1024", "quality": "medium", "background": "transparent", "output_format": "png", "n": 1 });
+        if let Some(picture) = from {
+            look["reference_images"] = json!([BASE64_STANDARD.encode(picture)]);
         }
-        let png = said["data"][0]["b64_json"].as_str().and_then(|b| BASE64_STANDARD.decode(b).ok()).filter(|p| p.starts_with(PNG) && p.len() <= MOST_PICTURE);
-        png.ok_or_else(|| broken("no picture"))
+        let ask = self.http.post(format!("{}/v1/ai/images/generations", self.host)).bearer_auth(&self.key).header("x-operator-id", &self.tenant).json(&look);
+        let answer = ask.send().await.map_err(|_| broken("cannot be reached"))?;
+        let status = answer.status().as_u16();
+        let said = answer.text().await.map_err(|_| Failure::Broken(format!("cut off, {status}")))?;
+        if status != 200 {
+            // The gateway passes on only what OpenAI says, not its code for it.
+            let refused = ["safety system", "moderation_blocked", "content_policy_violation"].iter().any(|sign| said.contains(sign));
+            return Err(if refused { Failure::Refused } else { Failure::Broken(format!("{status}")) });
+        }
+        let said: Value = serde_json::from_str(&said).map_err(|_| broken("no JSON"))?;
+        let png = said["data"][0]["b64_json"].as_str().and_then(|b| BASE64_STANDARD.decode(b).ok()).filter(|p| p.starts_with(PNG) && p.len() <= MOST_PICTURE).ok_or_else(|| broken("no picture"))?;
+        // What it costs decides what people pay. Not a word on who or what.
+        tracing::info!(nanodollars = said["cost_nanodollars"].as_i64(), "a sticker");
+        Ok(png)
     }
 }
 

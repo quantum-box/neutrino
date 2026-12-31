@@ -225,6 +225,9 @@ class StickerMaker(private val store: Store) {
         private set
     var about: About? by mutableStateOf(null)
         private set
+    /** The set that is being made of one character. */
+    var set: StickerSet? by mutableStateOf(null)
+        private set
     private var job: Job? = null
 
     /** The one that the next wish changes. */
@@ -235,6 +238,7 @@ class StickerMaker(private val store: Store) {
     fun forget() {
         job?.cancel()
         job = null
+        set?.stop(); set = null
         turns = emptyList(); wish = ""; photo = null; style = null; base = null; isBusy = false; about = null
     }
 
@@ -271,6 +275,9 @@ class StickerMaker(private val store: Store) {
         }
     }
 
+    /** One that is still being drawn comes first. */
+    fun openSet(character: Bitmap): Unit { if (set?.isBusy != true && set?.character !== character) set = StickerSet(store, character) }
+
     fun setWords(words: String) { val now = current ?: return; turns = turns.map { if (it === now) Turn.Drawn(now.image, words.trim()) else it } }
 
     fun goBack(to: Turn.Drawn) { turns = turns + Turn.Told("この絵に戻しました。") + Turn.Drawn(to.image, to.words, to.isKept) }
@@ -288,16 +295,18 @@ class StickerMaker(private val store: Store) {
     val store = LocalStore.current
     val maker = store.maker
     var leaving by remember { mutableStateOf(false) }
-    val isLost = maker.isBusy || maker.current?.isKept == false
+    val isLost = maker.isBusy || maker.set?.isBusy == true || maker.current?.isKept == false && maker.set?.isBegun != true
+    var showsSet by remember { mutableStateOf(maker.set?.isBusy == true) }
+    val set = maker.set.takeIf { showsSet }
     if (leaving) Confirm("新しく作りますか？", "ここまでのやりとりと、まだ加えていない絵は消えます。", "新しく作る", isDangerous = true, no = "やめる", onNo = { leaving = false }) { maker.begin(null) }
     Column(Modifier.fillMaxWidth().then(if (store.stickerAiAllowed) Modifier.fillMaxHeight(0.94f) else Modifier).imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onBack, Modifier.padding(end = 4.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
-            Text("スタンプを作る", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            if (maker.turns.isNotEmpty()) TextButton({ if (isLost) leaving = true else maker.begin(null) }) { Text("新しく作る") }
+            IconButton({ if (set != null) showsSet = false else onBack() }, Modifier.padding(end = 4.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
+            Text(if (set == null) "スタンプを作る" else "8枚セット", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            if (maker.turns.isNotEmpty() && set == null) TextButton({ if (isLost) leaving = true else maker.begin(null) }) { Text("新しく作る") }
         }
         if (!store.stickerAiAllowed) StickerConsent { store.allowStickerAi(true) }
-        else { LaunchedEffect(Unit) { maker.look() }; MakerTalk(Modifier.weight(1f)) { onClose(); store.send(it, room.id) }; MakerInput() }
+        else { LaunchedEffect(Unit) { maker.look() }; if (set != null) StickerSetPage(set, Modifier.weight(1f), onClose) else { MakerTalk(Modifier.weight(1f), { showsSet = true }) { onClose(); store.send(it, room.id) }; MakerInput() } }
     }
 }
 
@@ -310,13 +319,13 @@ class StickerMaker(private val store: Store) {
     Text("・この画面で AI に書いた文\n・この画面で選んだ写真\n・もとにするスタンプの絵")
     Text("友だちとのトークの内容や、名前は渡しません。写真は、撮影場所などの情報を落としてから渡します。")
     HorizontalDivider()
-    Text("渡したものは、このアプリのサーバーを通って、AI を提供する米国の OpenAI 社に届きます。サーバーには残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
+    Text("渡したものは、このアプリのサーバーと、AI への中継をする Tachyon を通って、AI を提供する米国の OpenAI 社に届きます。サーバーと Tachyon には残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
     Text("13歳未満の方は使えません。13歳未満の子どもが写った写真も使えません。ほかの人が写った写真は、その人に確かめてから使ってください。")
     MainButton("同意して使う", onClick = agree)
     Text("この端末での設定です。あとから「アカウント」でやめられます。", color = quiet, style = MaterialTheme.typography.bodyMedium)
 }
 
-@Composable private fun MakerTalk(modifier: Modifier, send: (OwnSticker) -> Unit) {
+@Composable private fun MakerTalk(modifier: Modifier, showSet: () -> Unit, send: (OwnSticker) -> Unit) {
     val maker = LocalStore.current.maker
     val colors = LocalColors.current
     val list = rememberLazyListState()
@@ -333,7 +342,7 @@ class StickerMaker(private val store: Store) {
                     FromAi { Text(turn.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, if (turn.isTrouble) MaterialTheme.colorScheme.error else Color.Unspecified) }
                     turn.kept?.let { FilledTonalButton({ send(it) }) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp)); Text("このトークに送る", Modifier.padding(start = 8.dp)) } }
                 }
-                is StickerMaker.Turn.Drawn -> DrawnTurn(turn, turn === maker.current)
+                is StickerMaker.Turn.Drawn -> DrawnTurn(turn, turn === maker.current, showSet)
             }
         }
         item("end") {
@@ -386,15 +395,19 @@ class StickerMaker(private val store: Store) {
     }
 }
 
-@Composable private fun DrawnTurn(turn: StickerMaker.Turn.Drawn, isCurrent: Boolean) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun DrawnTurn(turn: StickerMaker.Turn.Drawn, isCurrent: Boolean, showSet: () -> Unit) {
     val maker = LocalStore.current.maker
     val keeping = rememberLasting()
     var writing by remember { mutableStateOf(false) }
     val image = remember(turn) { Drawing.sticker(turn.image, turn.words).asImageBitmap() }
     Column(Modifier.padding(end = 48.dp), Arrangement.spacedBy(4.dp)) {
         FromAi { Image(image, "できたスタンプ" + turn.words.ifEmpty { null }?.let { "、$it" }.orEmpty(), Modifier.size(if (isCurrent) 200.dp else 120.dp)) }
-        if (isCurrent) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!turn.isKept) Button({ keeping.run { maker.keep() } }, enabled = !maker.isBusy && !keeping.busy, colors = ButtonDefaults.buttonColors(LocalColors.current.fill, Color.White)) { Text("スタンプに加える") }
+        if (isCurrent) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button({ maker.openSet(turn.image); showSet() }, enabled = !maker.isBusy, colors = ButtonDefaults.buttonColors(LocalColors.current.fill, Color.White)) {
+                Text(if (maker.set?.isBusy == true) "作っているセットを見る" else if (maker.set?.character === turn.image) "8枚セットを見る" else "このキャラで8枚セットを作る")
+            }
+            if (!turn.isKept) TextButton({ keeping.run { maker.keep() } }, enabled = !maker.isBusy && !keeping.busy) { Text("この1枚を加える") }
             TextButton({ writing = true }, enabled = !maker.isBusy) { Text(if (turn.words.isEmpty()) "文字を入れる" else "文字を変える") }
         } else TextButton({ maker.goBack(turn) }, enabled = !maker.isBusy) { Text("この絵に戻す") }
     }

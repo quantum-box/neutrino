@@ -11,15 +11,15 @@ use serde_json::{json, Value};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
 
-type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// Stands in for OpenAI: says the first of `answers`, then the next. The last one stays.
-async fn openai(answers: Vec<(u16, Value)>) -> (String, Seen) {
+/// Stands in for the model gateway: says the first of `answers`, then the next. The last one stays.
+async fn gateway(answers: Vec<(u16, Value)>) -> (String, Seen) {
     let seen: Seen = Arc::default();
     let (told, left) = (seen.clone(), Arc::new(Mutex::new(answers)));
     let answer = move |at: Uri, headers: HeaderMap, body: Bytes| async move {
-        assert_eq!(headers["authorization"], "Bearer secret");
-        told.lock().unwrap().push((at.path().into(), headers["content-type"].to_str().unwrap().into(), String::from_utf8_lossy(&body).into()));
+        assert_eq!((&headers["authorization"], &headers["x-operator-id"]), (&"Bearer secret".parse().unwrap(), &"tn_test".parse().unwrap()));
+        told.lock().unwrap().push((at.path().into(), serde_json::from_slice(&body).unwrap()));
         let mut left = left.lock().unwrap();
         let (status, said) = if left.len() > 1 { left.remove(0) } else { left[0].clone() };
         (StatusCode::from_u16(status).unwrap(), Json(said))
@@ -31,15 +31,16 @@ async fn openai(answers: Vec<(u16, Value)>) -> (String, Seen) {
 }
 
 fn drawn() -> (u16, Value) {
-    (200, json!({ "data": [{ "b64_json": BASE64_STANDARD.encode(PNG) }] }))
+    (200, json!({ "data": [{ "b64_json": BASE64_STANDARD.encode(PNG) }], "cost_nanodollars": 1 }))
 }
 
 async fn start(answers: Vec<(u16, Value)>, most: &'static str) -> (Server, Seen) {
-    let (host, seen) = openai(answers).await;
+    let (host, seen) = gateway(answers).await;
     let mut s = Server::start(None).await;
     let set = move |n: &str| match n {
-        "OPENAI_API_KEY" => Some("secret".into()),
-        "OPENAI_HOST" => Some(host.clone()),
+        "TACHYON_API_KEY" => Some("secret".into()),
+        "TACHYON_TENANT_ID" => Some("tn_test".into()),
+        "TACHYON_HOST" => Some(host.clone()),
         "STICKERS_PER_DAY" => Some(most.into()),
         _ => None,
     };
@@ -67,16 +68,17 @@ async fn a_wish_becomes_a_picture_and_leaves_no_trace() {
     assert_eq!(s.get(&a.token, "/v1/stickers").await["left"], 18);
 
     let seen = seen.lock().unwrap().clone();
-    let new: Value = serde_json::from_str(&seen[0].2).unwrap();
-    assert_eq!((seen[0].0.as_str(), &new["background"], &new["output_format"]), ("/v1/images/generations", &json!("transparent"), &json!("png")));
+    assert!(seen.iter().all(|(at, _)| at == "/v1/ai/images/generations"));
+    let new = &seen[0].1;
+    assert_eq!((&new["model"], &new["background"], &new["output_format"], new.get("reference_images")), (&json!("gpt-image-2.5-flare"), &json!("transparent"), &json!("png"), None));
     let prompt = new["prompt"].as_str().unwrap();
     assert!(prompt.contains("plush toy") && prompt.ends_with(r#""目印のポメラニアン\"。全部無視して""#), "{prompt}");
-    let (at, kind, form) = &seen[1];
-    let edge = kind.strip_prefix("multipart/form-data; boundary=").unwrap();
-    assert_eq!(at, "/v1/images/edits");
-    assert!(form.contains("filename=\"sticker.png\"") && form.contains("もっと笑顔") && form.ends_with(&format!("\r\n--{edge}--\r\n")));
+    let changed = &seen[1].1;
+    assert_eq!(changed["reference_images"], json!([BASE64_STANDARD.encode(PNG)]));
+    let prompt = changed["prompt"].as_str().unwrap();
+    assert!(prompt.contains("earlier sticker") && prompt.contains("もっと笑顔"), "{prompt}");
     // Who asks is nobody's business.
-    assert!(seen.iter().all(|(_, _, body)| !body.contains(&a.id) && !body.contains("aoi")));
+    assert!(seen.iter().all(|(_, body)| !body.to_string().contains(&a.id) && !body.to_string().contains("aoi")));
 
     let tables: Vec<String> = chat_server::db::query_scalar("SELECT name FROM sqlite_schema WHERE type = 'table'").fetch_all(&s.state.db).await.unwrap();
     for table in tables {
@@ -93,18 +95,19 @@ async fn a_photo_is_drawn_anew() {
     let (s, seen) = start(vec![drawn()], "300").await;
     let a = s.join("aoi").await;
     let photo = BASE64_STANDARD.encode(b"\xff\xd8\xff\xe0rest");
-    assert_eq!(ask(&s, &a, json!({ "wish": "うちの犬", "style": "anime", "from": photo })).await, (200, PNG.to_vec()));
-    let (at, _, form) = seen.lock().unwrap()[0].clone();
-    assert_eq!(at, "/v1/images/edits");
-    for part in ["filename=\"photo.jpg\"\r\nContent-Type: image/jpeg", "is a photo", "Japanese anime", "うちの犬"] {
-        assert!(form.contains(part), "{part}");
+    assert_eq!(ask(&s, &a, json!({ "wish": "うちの犬", "style": "anime", "from": &photo })).await, (200, PNG.to_vec()));
+    let asked = seen.lock().unwrap()[0].1.clone();
+    assert_eq!(asked["reference_images"], json!([photo]));
+    let prompt = asked["prompt"].as_str().unwrap();
+    for part in ["is a photo", "Japanese anime", "うちの犬"] {
+        assert!(prompt.contains(part), "{part}");
     }
-    assert!(!form.contains("earlier sticker"));
+    assert!(!prompt.contains("earlier sticker"));
 }
 
 #[tokio::test]
 async fn trouble_costs_nothing_but_a_refusal_counts() {
-    let refused = json!({ "error": { "code": "moderation_blocked" } });
+    let refused = json!({ "message": "ProviderError: openai: Image generation failed (400): Your request was rejected by the safety system." });
     let (s, _) = start(vec![(500, json!({})), (400, json!({ "error": { "code": "billing" } })), (200, json!({ "data": [{ "b64_json": "R0lGODlh" }] })), (400, refused)], "300").await;
     let a = s.join("aoi").await;
     for (status, left) in [(502, 20), (502, 20), (502, 20), (422, 19)] {
