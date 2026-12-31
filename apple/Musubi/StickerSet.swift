@@ -239,7 +239,7 @@ private struct PieceEditor: View {
         (_pose, _words) = (State(initialValue: set.pieces[at].pose), State(initialValue: set.pieces[at].words))
     }
 
-    private var isDone: Bool { set.pieces[at].stage == .done }
+    private var isDone: Bool { self.set.pieces[at].stage == .done }
 
     var body: some View {
         NavigationStack {
