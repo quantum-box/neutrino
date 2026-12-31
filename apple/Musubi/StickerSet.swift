@@ -16,7 +16,8 @@ import SwiftUI
 
     /// `left`: what is still to be fetched, from its number in the order to its number here.
     private struct Order: Codable { let id: String, key: String; var left: [Int: Int]; let isRedo: Bool; var isSent = false }
-    struct Asked: Encodable, Sendable { let id: String, key: String, from: String, wishes: [String] }
+    /// `from`: a picture to go by.
+    struct Asked: Codable, Sendable { let id: String, key: String, from: String?, wishes: [String]; var style: String? }
     /// `rings`: whether this device will hear of it.
     struct Progress: Decodable, Sendable { let pieces: [String], rings: Bool? }
     private struct SavedPiece: Codable { let pose: String, words: String, stage: Stage, kept: String?, trouble: String? }
@@ -54,7 +55,8 @@ import SwiftUI
     @ObservationIgnored private unowned let store: Store
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var isStopped = false
-    @ObservationIgnored private lazy var picture = Drawing.png(character)
+    /// The character as it is saved. The talk knows it by this.
+    @ObservationIgnored lazy var picture = Drawing.png(character)
 
     init(of character: CGImage, _ store: Store) { (self.character, self.store) = (character, store) }
 
@@ -67,7 +69,7 @@ import SwiftUI
     /// Nobody wants the rest any more.
     func giveUp() {
         stop()
-        store.keep(set: nil)
+        store.keep(.set, nil)
         let (ids, store) = (orders.map(\.id), store)
         orders = []
         Task { for id in ids { try? await store.clearSet(id) } }
@@ -76,12 +78,13 @@ import SwiftUI
     private func save() {
         guard !isStopped, let picture else { return }
         let saved = Saved(character: picture, redos: redos, pieces: pieces.map { SavedPiece(pose: $0.pose, words: $0.words, stage: $0.stage, kept: $0.kept?.id, trouble: $0.trouble) }, orders: orders)
-        if let text = try? JSONEncoder().encode(saved) { store.keep(set: String(decoding: text, as: UTF8.self)) }
+        if let text = try? JSONEncoder().encode(saved) { store.keep(.set, String(decoding: text, as: UTF8.self)) }
     }
 
     static func restore(_ text: String, _ store: Store) -> StickerSet? {
         guard let saved = try? JSONDecoder().decode(Saved.self, from: Data(text.utf8)), let character = Drawing.decode(saved.character) else { return nil }
         let found = StickerSet(of: character, store)
+        found.picture = saved.character
         (found.isBegun, found.redos, found.orders) = (true, saved.redos, saved.orders)
         found.pieces = saved.pieces.enumerated().map { at, p in
             let kept = store.stickers.first { $0.id == p.kept }
@@ -119,7 +122,13 @@ import SwiftUI
     }
 
     private static let unkept = "この端末に保存できませんでした。"
-    private static func random(_ n: Int) -> String { (0..<n).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined() }
+    static let lost = "時間がたったので、受け取れませんでした。もう一度お試しください。"
+    /// No answer, or none that says anything about this order. It may have got there, and asking again does no harm.
+    static func isPassing(_ error: any Error, isSent: Bool) -> Bool {
+        let status = (error as? APIError)?.status ?? 0
+        return [0, 500, 502, 504].contains(status) || isSent && [401, 408, 429, 503].contains(status)
+    }
+    static func random(_ n: Int) -> String { (0..<n).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined() }
 
     private func ask(_ which: [Int], isRedo: Bool) {
         trouble = nil
@@ -143,7 +152,7 @@ import SwiftUI
             }
             following = nil
             guard !isStopped else { return }
-            if isShown { await Reminders.forgetStickers() } else { Reminders.tell(stickersMade: done > 0) }
+            if isShown { await Reminders.forgetStickers() } else { Reminders.tell(stickersMade: done > 0, order: "set") }
         }
     }
 
@@ -191,16 +200,14 @@ import SwiftUI
             }
         } catch {
             guard !isStopped, !(error is CancellationError) else { return }
-            let status = (error as? APIError)?.status ?? 0
-            // No answer, or none that says anything about this order. It may have got there, and asking again does no harm.
-            if [0, 500, 502, 504].contains(status) || order.isSent && [401, 408, 429, 503].contains(status) { return trouble = error.localizedDescription }
-            let why = order.isSent ? "時間がたったので、受け取れませんでした。もう一度お試しください。" : error.localizedDescription
+            if Self.isPassing(error, isSent: order.isSent) { return trouble = error.localizedDescription }
+            let why = order.isSent ? Self.lost : error.localizedDescription
             orders.removeAll { $0.id == order.id }
             if !order.isSent, order.left.count == pieces.count {
                 // Nothing has begun.
                 (isBegun, trouble) = (false, why)
                 for at in pieces.indices { pieces[at].stage = .waiting }
-                store.keep(set: nil)
+                store.keep(.set, nil)
             } else {
                 for at in order.left.values { failed(order, at, why) }
                 save()
@@ -209,7 +216,7 @@ import SwiftUI
     }
 
     /// What the server has drawn, sealed with the key of the order.
-    private nonisolated static func open(_ sealed: Data, _ key: String) -> Data? {
+    nonisolated static func open(_ sealed: Data, _ key: String) -> Data? {
         let digits = Array(key)
         let bytes = stride(from: 0, to: digits.count - 1, by: 2).compactMap { UInt8(String(digits[$0...$0 + 1]), radix: 16) }
         return (try? AES.GCM.SealedBox(combined: sealed)).flatMap { try? AES.GCM.open($0, using: SymmetricKey(data: bytes)) }

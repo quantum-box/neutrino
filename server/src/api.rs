@@ -99,7 +99,7 @@ pub fn app(state: State) -> Router {
         .route("/v1/rooms/{id}/mute", put(push::mute).delete(push::unmute))
         .route("/v1/push", put(push::register).delete(push::unregister))
         .route("/v1/assist", post(crate::assist::assist))
-        .route("/v1/stickers", get(crate::painter::about).post(crate::painter::draw))
+        .route("/v1/stickers", get(crate::painter::about))
         .route("/v1/stickers/sets", post(crate::painter::order))
         .route("/v1/stickers/sets/{id}", get(crate::painter::progress).delete(crate::painter::clear))
         .route("/v1/stickers/sets/{id}/{n}", get(crate::painter::fetch))

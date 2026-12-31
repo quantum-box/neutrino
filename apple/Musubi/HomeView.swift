@@ -40,13 +40,15 @@ struct HomeView: View {
         #if os(iOS)
         .onChange(of: phase, initial: true) { StickerSet.isAway = phase == .background }
         #endif
-        .sheet(isPresented: .init(get: { reminders.openedStickers }, set: { reminders.openedStickers = $0 })) {
+        .sheet(isPresented: .init(get: { reminders.openedStickers != nil }, set: { if !$0 { reminders.openedStickers = nil } })) {
             NavigationStack {
                 Group {
-                    if let made = store.maker.set { StickerSetPage(set: made) { reminders.openedStickers = false } }
+                    if let order = reminders.openedStickers, store.maker.isTalk(order) || store.maker.set == nil && !store.maker.turns.isEmpty {
+                        StickerMakerPage(send: nil) { reminders.openedStickers = nil }
+                    } else if let made = store.maker.set { StickerSetPage(set: made) { reminders.openedStickers = nil } }
                     else { ContentUnavailableView("作っているスタンプはありません", systemImage: "face.smiling", description: Text("できたスタンプは、トークのスタンプの画面にあります。")) }
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { reminders.openedStickers = false } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { reminders.openedStickers = nil } } }
             }
             .frame(minWidth: 340, minHeight: 420)
         }

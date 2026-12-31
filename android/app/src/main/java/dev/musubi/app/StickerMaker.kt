@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -56,11 +57,13 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,11 +83,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
+import java.util.WeakHashMap
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -197,11 +202,11 @@ private val whole = Regex("(?:文字|言葉|セリフ)?[はをに]?\\s*$SAID\\s*
 private val within = Regex("(?:(?:文字|言葉|セリフ)[はをに]?)?\\s*$SAID\\s*(?:と|って|という|の)?\\s*(?:文字|言葉|セリフ)?[もを]?\\s*(?:入れて|いれて|書いて|付けて|つけて)$PLEASE")
 private val without = Regex("(?:文字|言葉|セリフ)[はを]?\\s*(?:なし(?:で|にして)?|消して|取って|外して)$PLEASE")
 
-/** A talk with the AI about one sticker. Lives as long as the app, so that closing the page loses nothing. Nothing of it is stored. */
+/** A talk with the AI about one sticker. The server draws on when the app is closed, and then rings, as in [StickerSet].
+ * The talk is kept in the vault until a new one begins. */
 class StickerMaker(private val store: Store) {
     enum class Style(val label: String) { Simple("ゆるい"), Anime("アニメ"), Watercolor("水彩"), Pixel("ドット絵"), Plush("ぬいぐるみ") }
     @Serializable class About(val on: Boolean, /** How many more today. */ val left: Int)
-    @Serializable class Wish(val wish: String, val style: String?, val from: String?)
     /** Made small, and with nothing in it but the picture itself. */
     class Added(val jpeg: ByteArray, val shown: Bitmap)
 
@@ -214,6 +219,11 @@ class StickerMaker(private val store: Store) {
         class Told(val text: String, val isTrouble: Boolean = false, val kept: OwnSticker? = null) : Turn
     }
 
+    /** What is being drawn. [said]: the wish as I wrote it. [words]: to put on it. */
+    @Serializable private data class Order(val asked: StickerSet.Asked, val said: String, val words: String, val isPhoto: Boolean, val isSent: Boolean = false)
+    @Serializable private class SavedTurn(val who: Who, val text: String, val picture: String? = null, val flag: Boolean = false, val kept: String? = null) { enum class Who { Me, Ai, App } }
+    @Serializable private class Saved(val turns: List<SavedTurn>, val order: Order?, val last: String?, val base: String?)
+
     var turns: List<Turn> by mutableStateOf(emptyList())
         private set
     var wish by mutableStateOf("")
@@ -223,28 +233,74 @@ class StickerMaker(private val store: Store) {
     var base: OwnSticker? by mutableStateOf(null)
     var isBusy by mutableStateOf(false)
         private set
+    /** The server has it, so that the app may be closed. */
+    val isHandedOver: Boolean get() = order?.isSent == true
+    var rings by mutableStateOf(false)
+        private set
+    /** While it goes on trying. */
+    var trouble: String? by mutableStateOf(null)
+        private set
     var about: About? by mutableStateOf(null)
         private set
     /** The set that is being made of one character. */
     var set: StickerSet? by mutableStateOf(null)
         private set
+    /** On screen, so that nobody has to be told. */
+    var isShown = false
+    /** Something came to it since the app began. An old talk does not stand in the way of the stickers. */
+    private var isNew = false
+    val comesFirst: Boolean get() = isBusy || isNew || set?.isBusy == true
+    private var order: Order? by mutableStateOf(null)
+    private var last: String? = null
     private var job: Job? = null
+    /** Pictures as they are saved. The same one is often there more than once, and must stay the same. */
+    private val codes = WeakHashMap<Bitmap, String>()
 
     /** The one that the next wish changes. */
     val current: Turn.Drawn? get() = turns.lastOrNull { it is Turn.Drawn } as Turn.Drawn?
     val canDraw: Boolean get() = about?.on != false && about?.left != 0
     val canAsk: Boolean get() = !isBusy && (photo != null || wish.isNotBlank()) && (canDraw || photo == null && current != null && wordsIn(wish).let { it.first != null && it.second.isEmpty() })
 
+    /** Whether the talk has asked for this, and not a set. */
+    fun isTalk(id: String) = id == last
+
     fun forget() {
         job?.cancel()
         job = null
         set?.stop(); set = null
         turns = emptyList(); wish = ""; photo = null; style = null; base = null; isBusy = false; about = null
+        order = null; last = null; rings = false; trouble = null; isNew = false; codes.clear()
     }
 
-    fun begin(from: OwnSticker?) { val known = about; set?.giveUp(); forget(); about = known; base = from }
+    fun begin(from: OwnSticker?) {
+        val known = about
+        order?.let { clear(it.asked.id) }
+        set?.giveUp()
+        forget()
+        store.keepWork(Vault.Work.Talk, null)
+        about = known; base = from
+    }
+
+    private fun clear(id: String) { lasting.launch { try { store.clearSet(id) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
 
     suspend fun look() { about = try { store.aboutStickers() } catch (e: CancellationException) { throw e } catch (_: Exception) { about } }
+
+    fun code(picture: Bitmap, isPhoto: Boolean = false): String = codes.getOrPut(picture) {
+        Base64.encodeToString(if (isPhoto) ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray() else Drawing.png(picture), Base64.NO_WRAP)
+    }
+    fun know(picture: Bitmap, code: String) { codes[picture] = code }
+
+    private fun save() {
+        val saved = turns.takeLast(MOST_SAVED).map {
+            when (it) {
+                is Turn.Said -> SavedTurn(SavedTurn.Who.Me, it.text, it.photo?.let { p -> code(p, isPhoto = true) })
+                is Turn.Drawn -> SavedTurn(SavedTurn.Who.Ai, it.words, code(it.image), it.isKept)
+                is Turn.Told -> SavedTurn(SavedTurn.Who.App, it.text, flag = it.isTrouble, kept = it.kept?.id)
+            }
+        }
+        store.keepWork(Vault.Work.Talk, plain.encodeToString(Saved(saved, order, last, base?.id)))
+    }
+    private fun add(vararg new: Turn) { turns = turns + new; isNew = true }
 
     fun ask() {
         val asked = wish.trim()
@@ -252,49 +308,131 @@ class StickerMaker(private val store: Store) {
         val (before, added, look) = Triple(current, photo, style)
         val (words, rest) = wordsIn(asked)
         val model = if (added == null && before == null) base else null
-        turns = turns + Turn.Said(asked, added?.shown)
+        add(Turn.Said(asked, added?.shown))
         wish = ""; photo = null
         // Words are put on here, so nobody has to be asked.
-        if (words != null && rest.isEmpty() && added == null && before != null) { turns = turns + Turn.Drawn(before.image, words); return }
+        if (words != null && rest.isEmpty() && added == null && before != null) { add(Turn.Drawn(before.image, words)); save(); return }
         isBusy = true
         job = lasting.launch {
-            try {
-                val image = withContext(Dispatchers.Default) {
-                    val from = added?.jpeg ?: (before?.let { Drawing.png(it.image) } ?: model?.let { store.picture(it, plain = true) })?.let(Drawing::model)
-                    val png = store.draw(Wish(rest.ifEmpty { asked }.ifEmpty { "この写真をスタンプにして" }, look?.name?.lowercase().takeIf { from == null || added != null }, from?.let { Base64.encodeToString(it, Base64.NO_WRAP) }))
-                    Drawing.decode(png)
-                } ?: throw ApiError(1, "この絵は表示できませんでした。もう一度お試しください。")
-                turns = turns + Turn.Drawn(image, words ?: before?.words?.takeIf { added == null } ?: "")
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                turns = turns + Turn.Told(e.message ?: "うまく作れませんでした。", isTrouble = true)
-                // To try again, or in other words.
-                if (wish.isEmpty() && photo == null) { wish = asked; photo = added }
-            }
-            isBusy = false
-            look()
+            val from = withContext(Dispatchers.Default) { added?.jpeg ?: (before?.let { Drawing.png(it.image) } ?: model?.let { store.picture(it, plain = true) })?.let(Drawing::model) }
+            val new = StickerSet.Asked(StickerSet.random(16), StickerSet.random(32), from?.let { Base64.encodeToString(it, Base64.NO_WRAP) },
+                listOf(rest.ifEmpty { asked }.ifEmpty { "この写真をスタンプにして" }), look?.name?.lowercase().takeIf { from == null || added != null })
+            order = Order(new, asked, words ?: before?.words?.takeIf { added == null } ?: "", added != null)
+            last = new.id
+            // Before it is sent, so that it can be asked for whatever happens.
+            save()
+            lasting.launch { Reminders.askOnce() }
+            follow()
         }
+    }
+
+    /** Only while the app is on screen. Otherwise nobody would be rung, because it was fetched already. */
+    private suspend fun follow() {
+        while (true) {
+            val now = order ?: break
+            if (Calls.isVisible) step(now)
+            if (order != null) delay(if (Calls.isVisible) 2500 else 1000)
+        }
+        isBusy = false
+        if (isShown) Push.forgetStickers() else last?.let { Push.stickers(it, turns.lastOrNull() is Turn.Drawn) }
+        look()
+    }
+
+    private suspend fun step(first: Order) {
+        var now = first
+        val id = now.asked.id
+        try {
+            if (!now.isSent) {
+                store.order(now.asked)
+                now = now.copy(isSent = true)
+                order = now
+                save()
+            }
+            val far = store.progress(id)
+            rings = far.rings
+            trouble = null
+            when (far.pieces.firstOrNull()) {
+                "waiting" -> return
+                "done" -> {
+                    val sealed = store.fetchSticker(id, 0)
+                    val made = withContext(Dispatchers.Default) { StickerSet.open(sealed, now.asked.key)?.let { Drawing.decode(it) }?.let { it to Base64.encodeToString(Drawing.png(it), Base64.NO_WRAP) } }
+                    if (made == null) failed(now, "この絵は表示できませんでした。もう一度お試しください。") else {
+                        know(made.first, made.second)
+                        add(Turn.Drawn(made.first, now.words))
+                        order = null
+                    }
+                }
+                "refused" -> failed(now, "この内容の絵は作れません。言葉を変えてお試しください。")
+                else -> failed(now, "うまく作れませんでした。もう一度お試しください。")
+            }
+            save()
+            clear(id)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (StickerSet.isPassing((e as? ApiError)?.status ?: 0, now.isSent)) { trouble = e.message; return }
+            failed(now, if (now.isSent) StickerSet.LOST else e.message ?: "うまく作れませんでした。")
+            save()
+        }
+    }
+
+    private suspend fun failed(now: Order, why: String) {
+        val jpeg = now.asked.from?.takeIf { now.isPhoto }?.let { Base64.decode(it, Base64.DEFAULT) }
+        val shown = jpeg?.let { Photos.decode(it, 400) }
+        add(Turn.Told(why, isTrouble = true))
+        order = null
+        trouble = null
+        // To try again, or in other words.
+        if (wish.isEmpty() && photo == null) { wish = now.said; photo = shown?.let { Added(jpeg, it) } }
     }
 
     /** One that is still being drawn comes first. */
     fun openSet(character: Bitmap): Unit { if (set?.isBusy != true && set?.character !== character) { set?.stop(); set = StickerSet(store, character) } }
 
     /** What was being made when the app ended. */
-    fun restore(saved: String) { if (set == null) set = StickerSet.restore(store, saved)?.also { it.follow() } }
+    fun restore(talk: String?, saved: String?) {
+        if (set == null && saved != null) set = StickerSet.restore(store, saved)?.also { it.follow() }
+        if (turns.isNotEmpty() || isBusy || talk == null) return
+        val old = maybe { plain.decodeFromString<Saved>(talk) } ?: return
+        val pictures = HashMap<String, Bitmap?>()
+        set?.let { pictures[code(it.character)] = it.character }
+        fun picture(code: String, isPhoto: Boolean) = pictures.getOrPut(code) {
+            val bytes = Base64.decode(code, Base64.DEFAULT)
+            (if (isPhoto) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else Drawing.decode(bytes))?.also { know(it, code) }
+        }
+        val mine = store.stickers.associateBy { it.id }
+        turns = old.turns.mapNotNull { t ->
+            when (t.who) {
+                SavedTurn.Who.Me -> Turn.Said(t.text, t.picture?.let { picture(it, true) })
+                SavedTurn.Who.Ai -> t.picture?.let { picture(it, false) }?.let { Turn.Drawn(it, t.text, t.flag) }
+                SavedTurn.Who.App -> Turn.Told(t.text, t.flag, mine[t.kept])
+            }
+        }
+        base = mine[old.base]
+        last = old.last
+        order = old.order
+        if (order != null) { isBusy = true; job = lasting.launch { follow() } }
+    }
 
-    fun setWords(words: String) { val now = current ?: return; turns = turns.map { if (it === now) Turn.Drawn(now.image, words.trim()) else it } }
+    fun setWords(words: String) { val now = current ?: return; turns = turns.map { if (it === now) Turn.Drawn(now.image, words.trim()) else it }; save() }
 
-    fun goBack(to: Turn.Drawn) { turns = turns + Turn.Told("この絵に戻しました。") + Turn.Drawn(to.image, to.words, to.isKept) }
+    fun goBack(to: Turn.Drawn) { add(Turn.Told("この絵に戻しました。"), Turn.Drawn(to.image, to.words, to.isKept)); save() }
 
     suspend fun keep() {
         val now = current ?: return
         val (picture, plain) = withContext(Dispatchers.Default) { Drawing.png(Drawing.sticker(now.image, now.words)) to Drawing.png(now.image) }
         if (!store.keep(now.words, picture, plain)) return
-        turns = turns.map { if (it === now) Turn.Drawn(now.image, now.words, isKept = true) else it } +
-            Turn.Told("「自分のスタンプ」に加えました。続けて書くと、同じキャラでもう1枚作れます。", kept = store.stickers.firstOrNull { it.title == now.words })
+        turns = turns.map { if (it === now) Turn.Drawn(now.image, now.words, isKept = true) else it }
+        add(Turn.Told("「自分のスタンプ」に加えました。続けて書くと、同じキャラでもう1枚作れます。", kept = store.stickers.firstOrNull { it.title == now.words }))
+        save()
     }
+
+    private companion object { const val MOST_SAVED = 30 }
 }
 
-@Composable internal fun StickerMakerPage(room: Room, onClose: () -> Unit, onBack: () -> Unit) {
+/** The talk by itself, where a notice led to it. */
+@Composable internal fun StickerTalkScreen(onBack: () -> Unit) = Surface(Modifier.fillMaxSize()) { Box(Modifier.safeDrawingPadding()) { StickerMakerPage(null, onBack, onBack) } }
+
+/** [room]: where one can be sent to right away. */
+@Composable internal fun StickerMakerPage(room: Room?, onClose: () -> Unit, onBack: () -> Unit) {
     val store = LocalStore.current
     val maker = store.maker
     var leaving by remember { mutableStateOf(false) }
@@ -302,14 +440,14 @@ class StickerMaker(private val store: Store) {
     var showsSet by remember { mutableStateOf(maker.set?.let { it.isBusy || it.isBegun && maker.turns.isEmpty() } == true) }
     val set = maker.set.takeIf { showsSet }
     if (leaving) Confirm("新しく作りますか？", "ここまでのやりとりと、まだ加えていない絵は消えます。", "新しく作る", isDangerous = true, no = "やめる", onNo = { leaving = false }) { maker.begin(null) }
-    Column(Modifier.fillMaxWidth().then(if (store.stickerAiAllowed) Modifier.fillMaxHeight(0.94f) else Modifier).imePadding()) {
+    Column(Modifier.fillMaxWidth().then(if (store.stickerAiAllowed) Modifier.fillMaxHeight(if (room == null) 1f else 0.94f) else Modifier).imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ if (set != null) showsSet = false else onBack() }, Modifier.padding(end = 4.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
             Text(if (set == null) "スタンプを作る" else "8枚セット", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             if (maker.turns.isNotEmpty() && set == null) TextButton({ if (isLost) leaving = true else maker.begin(null) }) { Text("新しく作る") }
         }
         if (!store.stickerAiAllowed) StickerConsent { store.allowStickerAi(true) }
-        else { LaunchedEffect(Unit) { maker.look() }; if (set != null) StickerSetPage(set, Modifier.weight(1f), onClose) else { MakerTalk(Modifier.weight(1f), { showsSet = true }) { onClose(); store.send(it, room.id) }; MakerInput() } }
+        else { LaunchedEffect(Unit) { maker.look() }; if (set != null) StickerSetPage(set, Modifier.weight(1f), onClose) else { MakerTalk(Modifier.weight(1f), { showsSet = true }, room?.let { to -> { made -> onClose(); store.send(made, to.id) } }); MakerInput() } }
     }
 }
 
@@ -322,16 +460,17 @@ class StickerMaker(private val store: Store) {
     Text("・この画面で AI に書いた文\n・この画面で選んだ写真\n・もとにするスタンプの絵")
     Text("友だちとのトークの内容や、名前は渡しません。写真は、撮影場所などの情報を落としてから渡します。")
     HorizontalDivider()
-    Text("渡したものは、このアプリのサーバーと、AI への中継をする Tachyon を通って、AI を提供する米国の OpenAI 社に届きます。サーバーと Tachyon には残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
+    Text("渡したものは、このアプリのサーバーと、AI への中継をする Tachyon を通って、AI を提供する米国の OpenAI 社に届きます。サーバーでは暗号化して預かり、絵をこの端末が受け取ると消します。受け取らなくても7日で消します。Tachyon には残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
     Text("13歳未満の方は使えません。13歳未満の子どもが写った写真も使えません。ほかの人が写った写真は、その人に確かめてから使ってください。")
     MainButton("同意して使う", onClick = agree)
     Text("この端末での設定です。あとから「アカウント」でやめられます。", color = quiet, style = MaterialTheme.typography.bodyMedium)
 }
 
-@Composable private fun MakerTalk(modifier: Modifier, showSet: () -> Unit, send: (OwnSticker) -> Unit) {
+@Composable private fun MakerTalk(modifier: Modifier, showSet: () -> Unit, send: ((OwnSticker) -> Unit)?) {
     val maker = LocalStore.current.maker
     val colors = LocalColors.current
     val list = rememberLazyListState()
+    DisposableEffect(maker) { maker.isShown = true; Push.forgetStickers(); onDispose { maker.isShown = false } }
     LaunchedEffect(maker.turns.size, maker.isBusy) { list.animateScrollToItem(maker.turns.size + 1) }
     LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item("hello") { Hello() }
@@ -343,7 +482,7 @@ class StickerMaker(private val store: Store) {
                 }
                 is StickerMaker.Turn.Told -> Column(Modifier.padding(end = 48.dp), Arrangement.spacedBy(4.dp)) {
                     FromAi { Text(turn.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, if (turn.isTrouble) MaterialTheme.colorScheme.error else Color.Unspecified) }
-                    turn.kept?.let { FilledTonalButton({ send(it) }) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp)); Text("このトークに送る", Modifier.padding(start = 8.dp)) } }
+                    if (send != null) turn.kept?.let { FilledTonalButton({ send(it) }) { Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(18.dp)); Text("このトークに送る", Modifier.padding(start = 8.dp)) } }
                 }
                 is StickerMaker.Turn.Drawn -> DrawnTurn(turn, turn === maker.current, showSet)
             }
@@ -353,8 +492,9 @@ class StickerMaker(private val store: Store) {
                 Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     Column {
-                        Text("描いています…")
-                        Text("1分ほどかかることがあります。閉じても続きます。", color = colors.quiet, style = MaterialTheme.typography.bodySmall)
+                        Text(if (maker.isHandedOver) "描いています…" else "サーバーに頼んでいます…")
+                        if (maker.isHandedOver) Text("1分ほどかかります。" + if (maker.rings) "アプリを閉じて大丈夫です。できたら通知します。" else "アプリを閉じても続けます。あとでまた開いてください。", color = colors.quiet, style = MaterialTheme.typography.bodySmall)
+                        maker.trouble?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }

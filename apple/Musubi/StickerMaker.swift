@@ -23,9 +23,11 @@ enum Drawing {
         return Picture.decode(source, longest: longest)
     }
 
-    static func png(_ image: CGImage) -> Data? {
+    static func png(_ image: CGImage) -> Data? { data(image, .png) }
+    static func jpeg(_ image: CGImage) -> Data? { data(image, .jpeg) }
+    private static func data(_ image: CGImage, _ type: UTType) -> Data? {
         let out = NSMutableData()
-        guard let writer = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        guard let writer = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(writer, image, nil)
         return CGImageDestinationFinalize(writer) ? out as Data : nil
     }
@@ -149,7 +151,8 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     return (it.words, rest.trimmingCharacters(in: CharacterSet(charactersIn: " 　、。\n")))
 }
 
-/// A talk with the AI about one sticker. Lives as long as the app, so that closing the page loses nothing. Nothing of it is stored.
+/// A talk with the AI about one sticker. The server draws on when the app is closed, and then rings, as in `StickerSet`.
+/// The talk is kept in the vault until a new one begins.
 @MainActor @Observable final class StickerMaker {
     enum Style: String, CaseIterable, Identifiable {
         case simple, anime, watercolor, pixel, plush
@@ -166,7 +169,6 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     }
     /// `left`: how many more today.
     struct About: Decodable, Sendable { let on: Bool, left: Int }
-    struct Wish: Encodable, Sendable { let wish: String, style: String?, from: String? }
     /// Made small, and with nothing in it but the picture itself.
     struct Added: Sendable { let jpeg: Data, shown: CGImage }
 
@@ -184,6 +186,16 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
         var what: What
     }
 
+    /// What is being drawn. `said`: the wish as I wrote it. `words`: to put on it.
+    private struct Order: Codable { let asked: StickerSet.Asked, said: String, words: String, isPhoto: Bool; var isSent = false }
+    private struct SavedTurn: Codable {
+        enum Who: String, Codable { case me, ai, app }
+        let who: Who, text: String
+        var picture: Data?, flag = false, kept: String?
+    }
+    private struct Saved: Codable { let turns: [SavedTurn], order: Order?, last: String?, base: String? }
+    private static let mostSaved = 30
+
     private(set) var turns: [Turn] = []
     var wish = ""
     var photo: Added?
@@ -191,10 +203,24 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     /// One of mine whose character is to appear again.
     var base: OwnSticker?
     private(set) var isBusy = false
+    /// The server has it, so that the app may be closed.
+    var isHandedOver: Bool { order?.isSent == true }
+    private(set) var rings = false
+    /// While it goes on trying.
+    private(set) var trouble: String?
     private(set) var about: About?
     /// The set that is being made of one character.
     private(set) var set: StickerSet?
+    /// On screen, so that nobody has to be told.
+    @ObservationIgnored var isShown = false
+    /// Something came to it since the app began. An old talk does not stand in the way of the stickers.
+    @ObservationIgnored private var isNew = false
+    var comesFirst: Bool { isBusy || isNew || set?.isBusy == true }
+    private var order: Order?
+    private var last: String?
     @ObservationIgnored private var job: Task<Void, Never>?
+    /// Pictures as they are saved. The same one is often there more than once, and must stay the same.
+    @ObservationIgnored private var codes: [ObjectIdentifier: (image: CGImage, data: Data)] = [:]
 
     /// The one that the next wish changes.
     var current: (id: UUID, drawn: Drawn)? {
@@ -209,27 +235,58 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
         return photo == nil && current != nil && words != nil && rest.isEmpty
     }
 
+    /// Whether the talk has asked for this, and not a set.
+    func isTalk(_ id: String) -> Bool { id == last }
+
     func forget() {
         job?.cancel()
         job = nil
         set?.stop()
         set = nil
         (turns, wish, photo, style, base) = ([], "", nil, nil, nil)
-        (isBusy, about) = (false, nil)
+        (isBusy, about, order, last) = (false, nil, nil, nil)
+        (rings, trouble, isNew, codes) = (false, nil, false, [:])
     }
 
-    func begin(from base: OwnSticker?) {
+    func begin(from base: OwnSticker?, _ store: Store) {
         let known = about
+        if let order { clear(order.asked.id, store) }
         set?.giveUp()
         forget()
+        store.keep(.talk, nil)
         (about, self.base) = (known, base)
     }
+
+    private func clear(_ id: String, _ store: Store) { Task { try? await store.clearSet(id) } }
 
     func look(_ store: Store) async {
         if let now = try? await store.aboutStickers(), !Task.isCancelled { about = now }
     }
 
-    private func add(_ what: Turn.What) { turns.append(Turn(what: what)) }
+    private func code(_ image: CGImage, isPhoto: Bool = false) -> Data? {
+        if let known = codes[ObjectIdentifier(image)] { return known.data }
+        guard let data = isPhoto ? Drawing.jpeg(image) : Drawing.png(image) else { return nil }
+        know(image, data)
+        return data
+    }
+    private func know(_ image: CGImage, _ data: Data) { codes[ObjectIdentifier(image)] = (image, data) }
+
+    private func save(_ store: Store) {
+        let saved = turns.suffix(Self.mostSaved).map { turn -> SavedTurn in
+            switch turn.what {
+            case .said(let text, let photo): SavedTurn(who: .me, text: text, picture: photo.flatMap { code($0, isPhoto: true) })
+            case .drawn(let drawn): SavedTurn(who: .ai, text: drawn.words, picture: code(drawn.image), flag: drawn.isKept)
+            case .told(let text, let isTrouble, let kept): SavedTurn(who: .app, text: text, flag: isTrouble, kept: kept?.id)
+            }
+        }
+        guard let text = try? JSONEncoder().encode(Saved(turns: saved, order: order, last: last, base: base?.id)) else { return }
+        store.keep(.talk, String(decoding: text, as: UTF8.self))
+    }
+
+    private func add(_ what: Turn.What) {
+        turns.append(Turn(what: what))
+        isNew = true
+    }
 
     func ask(_ store: Store) {
         guard canAsk, store.stickerAiAllowed else { return }
@@ -240,26 +297,90 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
         add(.said(asked, added?.shown))
         (wish, photo) = ("", nil)
         // Words are put on here, so nobody has to be asked.
-        if let words, rest.isEmpty, added == nil, let before { return add(.drawn(Drawn(image: before.image, words: words))) }
+        if let words, rest.isEmpty, added == nil, let before {
+            add(.drawn(Drawn(image: before.image, words: words)))
+            return save(store)
+        }
         isBusy = true
         let old = before?.image
         job = Task {
-            do {
-                let from = await Task.detached { added?.jpeg ?? (old.flatMap(Drawing.png) ?? model).map(Drawing.model) }.value
-                let what = !rest.isEmpty ? rest : !asked.isEmpty ? asked : "この写真をスタンプにして"
-                let png = try await store.draw(Wish(wish: what, style: from == nil || added != nil ? look?.rawValue : nil, from: from?.base64EncodedString()))
-                guard let image = await Task.detached(operation: { Drawing.decode(png) }).value else { throw APIError(status: 1, text: "この絵は表示できませんでした。もう一度お試しください。") }
-                guard !Task.isCancelled else { return }
-                add(.drawn(Drawn(image: image, words: words ?? (added == nil ? before?.words : nil) ?? "")))
-            } catch {
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
-                add(.told(error.localizedDescription, isTrouble: true, kept: nil))
-                // To try again, or in other words.
-                if wish.isEmpty, photo == nil { (wish, photo) = (asked, added) }
-            }
-            isBusy = false
-            await self.look(store)
+            let from = await Task.detached { added?.jpeg ?? (old.flatMap(Drawing.png) ?? model).map(Drawing.model) }.value
+            guard !Task.isCancelled else { return }
+            let what = !rest.isEmpty ? rest : !asked.isEmpty ? asked : "この写真をスタンプにして"
+            let new = StickerSet.Asked(id: StickerSet.random(16), key: StickerSet.random(32), from: from?.base64EncodedString(), wishes: [what],
+                                       style: from == nil || added != nil ? look?.rawValue : nil)
+            order = Order(asked: new, said: asked, words: words ?? (added == nil ? before?.words : nil) ?? "", isPhoto: added != nil)
+            last = new.id
+            // Before it is sent, so that it can be asked for whatever happens.
+            save(store)
+            Task { await store.askToNotify() }
+            await follow(store)
         }
+    }
+
+    /// Only while the app is on screen. Otherwise nobody would be rung, because it was fetched already.
+    private func follow(_ store: Store) async {
+        while let now = order, !Task.isCancelled {
+            if !StickerSet.isAway { await step(now, store) }
+            if order != nil { try? await Task.sleep(for: .seconds(StickerSet.isAway ? 1 : 2.5)) }
+        }
+        guard !Task.isCancelled else { return }
+        isBusy = false
+        if isShown { await Reminders.forgetStickers() } else if let last {
+            let isMade = if case .drawn = turns.last?.what { true } else { false }
+            Reminders.tell(stickersMade: isMade, order: last)
+        }
+        await look(store)
+    }
+
+    private func step(_ first: Order, _ store: Store) async {
+        var now = first
+        let id = now.asked.id
+        do {
+            if !now.isSent {
+                try await store.order(now.asked)
+                guard !Task.isCancelled else { return }
+                now.isSent = true
+                order = now
+                save(store)
+            }
+            let far = try await store.progress(of: id)
+            guard !Task.isCancelled else { return }
+            (rings, trouble) = (far.rings == true, nil)
+            switch far.pieces.first {
+            case "waiting": return
+            case "done":
+                let (sealed, key) = (try await store.fetchSticker(0, of: id), now.asked.key)
+                let made = await Task.detached { () -> (CGImage, Data)? in
+                    guard let image = StickerSet.open(sealed, key).flatMap({ Drawing.decode($0) }), let data = Drawing.png(image) else { return nil }
+                    return (image, data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let made {
+                    know(made.0, made.1)
+                    add(.drawn(Drawn(image: made.0, words: now.words)))
+                    order = nil
+                } else { failed(now, "この絵は表示できませんでした。もう一度お試しください。") }
+            case "refused": failed(now, "この内容の絵は作れません。言葉を変えてお試しください。")
+            default: failed(now, "うまく作れませんでした。もう一度お試しください。")
+            }
+            save(store)
+            clear(id, store)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if StickerSet.isPassing(error, isSent: now.isSent) { return trouble = error.localizedDescription }
+            failed(now, now.isSent ? StickerSet.lost : error.localizedDescription)
+            save(store)
+        }
+    }
+
+    private func failed(_ now: Order, _ why: String) {
+        add(.told(why, isTrouble: true, kept: nil))
+        (order, trouble) = (nil, nil)
+        // To try again, or in other words.
+        guard wish.isEmpty, photo == nil else { return }
+        wish = now.said
+        if now.isPhoto, let jpeg = now.asked.from.flatMap({ Data(base64Encoded: $0) }), let shown = Photos.decode(jpeg, longest: 400) { photo = Added(jpeg: jpeg, shown: shown) }
     }
 
     private func change(_ id: UUID, _ work: (inout Drawn) -> Void) {
@@ -272,24 +393,55 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
     func openSet(of character: CGImage, _ store: Store) {
         guard set?.isBusy != true, set?.character !== character else { return }
         set?.stop()
-        set = StickerSet(of: character, store)
+        let new = StickerSet(of: character, store)
+        new.picture = code(character)
+        set = new
     }
 
     /// What was being made when the app ended.
-    func restore(_ saved: String, _ store: Store) {
-        guard set == nil else { return }
-        set = StickerSet.restore(saved, store)
-        set?.follow()
+    func restore(talk: String?, set saved: String?, _ store: Store) {
+        if set == nil, let saved {
+            set = StickerSet.restore(saved, store)
+            set?.follow()
+        }
+        guard turns.isEmpty, !isBusy, let talk, let old = try? JSONDecoder().decode(Saved.self, from: Data(talk.utf8)) else { return }
+        var pictures: [Data: CGImage] = [:]
+        if let set, let data = set.picture {
+            pictures[data] = set.character
+            know(set.character, data)
+        }
+        func picture(_ data: Data?, isPhoto: Bool) -> CGImage? {
+            guard let data else { return nil }
+            if let known = pictures[data] { return known }
+            guard let image = isPhoto ? Photos.decode(data, longest: 400) : Drawing.decode(data) else { return nil }
+            pictures[data] = image
+            know(image, data)
+            return image
+        }
+        turns = old.turns.compactMap { turn -> Turn? in
+            switch turn.who {
+            case .me: Turn(what: .said(turn.text, picture(turn.picture, isPhoto: true)))
+            case .ai: picture(turn.picture, isPhoto: false).map { Turn(what: .drawn(Drawn(image: $0, words: turn.text, isKept: turn.flag))) }
+            case .app: Turn(what: .told(turn.text, isTrouble: turn.flag, kept: store.stickers.first { $0.id == turn.kept }))
+            }
+        }
+        base = store.stickers.first { $0.id == old.base }
+        (last, order) = (old.last, old.order)
+        guard order != nil else { return }
+        isBusy = true
+        job = Task { await follow(store) }
     }
 
-    func set(words: String) {
+    func set(words: String, _ store: Store) {
         guard let now = current else { return }
         change(now.id) { $0 = Drawn(image: $0.image, words: words.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        save(store)
     }
 
-    func goBack(to drawn: Drawn) {
+    func goBack(to drawn: Drawn, _ store: Store) {
         add(.told("この絵に戻しました。", isTrouble: false, kept: nil))
         add(.drawn(drawn))
+        save(store)
     }
 
     func keep(_ store: Store) async {
@@ -299,6 +451,7 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
         guard let picture = made.0, store.keep(words, picture: picture, plain: made.1) else { return }
         change(now.id) { $0.isKept = true }
         add(.told("「自分のスタンプ」に加えました。続けて書くと、同じキャラでもう1枚作れます。", isTrouble: false, kept: store.stickers.first { $0.title == words }))
+        save(store)
     }
 }
 
@@ -306,7 +459,8 @@ func wordsIn(_ wish: String) -> (words: String?, rest: String) {
 
 struct StickerMakerPage: View {
     @Environment(Store.self) private var store
-    let send: (OwnSticker) -> Void, close: () -> Void
+    /// `send`: where one can be sent to right away.
+    let send: ((OwnSticker) -> Void)?, close: () -> Void
     @State private var leaving = false
     @State private var showsSet = false
 
@@ -328,12 +482,12 @@ struct StickerMakerPage: View {
         .toolbar {
             if !maker.turns.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("新しく作る") { if maker.isBusy || maker.set?.isBusy == true || maker.current?.drawn.isKept == false && maker.set?.isBegun != true { leaving = true } else { maker.begin(from: nil) } }
+                    Button("新しく作る") { if maker.isBusy || maker.set?.isBusy == true || maker.current?.drawn.isKept == false && maker.set?.isBegun != true { leaving = true } else { maker.begin(from: nil, store) } }
                 }
             }
         }
         .confirmationDialog("新しく作りますか？", isPresented: $leaving, titleVisibility: .visible) {
-            Button("新しく作る", role: .destructive) { maker.begin(from: nil) }
+            Button("新しく作る", role: .destructive) { maker.begin(from: nil, store) }
         } message: { Text("ここまでのやりとりと、まだ加えていない絵は消えます。") }
     }
 }
@@ -351,7 +505,7 @@ private struct StickerConsent: View {
                 Label("もとにするスタンプの絵", systemImage: "face.smiling")
             } header: { Text("AI に渡るもの") } footer: { Text("友だちとのトークの内容や、名前は渡しません。写真は、撮影場所などの情報を落としてから渡します。") }
             Section {
-                Text("渡したものは、このアプリのサーバーと、AI への中継をする Tachyon を通って、AI を提供する米国の OpenAI 社に届きます。サーバーと Tachyon には残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
+                Text("渡したものは、このアプリのサーバーと、AI への中継をする Tachyon を通って、AI を提供する米国の OpenAI 社に届きます。サーバーでは暗号化して預かり、絵をこの端末が受け取ると消します。受け取らなくても7日で消します。Tachyon には残しません。OpenAI 社には原則最長30日残り、AI の学習には使われません。")
                 Text("13歳未満の方は使えません。13歳未満の子どもが写った写真も使えません。ほかの人が写った写真は、その人に確かめてから使ってください。")
             }
             Section {
@@ -370,7 +524,7 @@ private struct FromAi: ViewModifier {
 private struct MakerTalk: View {
     @Environment(Store.self) private var store
     @Environment(\.theme) private var theme
-    let send: (OwnSticker) -> Void, showSet: () -> Void
+    let send: ((OwnSticker) -> Void)?, showSet: () -> Void
     @State private var position = ScrollPosition(edge: .top)
 
     private var maker: StickerMaker { store.maker }
@@ -384,8 +538,11 @@ private struct MakerTalk: View {
                     HStack(spacing: 12) {
                         ProgressView()
                         VStack(alignment: .leading) {
-                            Text("描いています…")
-                            Text("1分ほどかかることがあります。閉じても続きます。").font(.footnote).foregroundStyle(.secondary)
+                            Text(maker.isHandedOver ? "描いています…" : "サーバーに頼んでいます…")
+                            if maker.isHandedOver {
+                                Text("1分ほどかかります。" + (maker.rings ? "アプリを閉じて大丈夫です。できたら通知します。" : "アプリを閉じても続けます。あとでまた開いてください。")).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if let trouble = maker.trouble { Text(trouble).font(.footnote).foregroundStyle(.red) }
                         }
                     }
                     .modifier(FromAi()).accessibilityElement(children: .combine)
@@ -396,7 +553,12 @@ private struct MakerTalk: View {
         }
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
-        .onAppear { if !maker.turns.isEmpty { position.scrollTo(edge: .bottom) } }
+        .onAppear {
+            maker.isShown = true
+            if !maker.turns.isEmpty { position.scrollTo(edge: .bottom) }
+        }
+        .onDisappear { maker.isShown = false }
+        .task { await Reminders.forgetStickers() }
         .onChange(of: maker.turns.count) { _, count in withAnimation { position.scrollTo(edge: count == 0 ? .top : .bottom) } }
     }
 
@@ -417,7 +579,7 @@ private struct MakerTalk: View {
         case .told(let text, let isTrouble, let kept):
             VStack(alignment: .leading, spacing: 6) {
                 Text(text).foregroundStyle(isTrouble ? AnyShapeStyle(.red) : AnyShapeStyle(.primary)).modifier(FromAi())
-                if let kept { Button("このトークに送る", systemImage: "paperplane") { send(kept) }.buttonStyle(.bordered) }
+                if let kept, let send { Button("このトークに送る", systemImage: "paperplane") { send(kept) }.buttonStyle(.bordered) }
             }
             .padding(.trailing, 48)
         }
@@ -522,7 +684,7 @@ private struct DrawnTurn: View {
                     }
                     .buttonStyle(.borderless)
                 } else {
-                    Button("この絵に戻す") { store.maker.goBack(to: drawn) }.buttonStyle(.borderless)
+                    Button("この絵に戻す") { store.maker.goBack(to: drawn, store) }.buttonStyle(.borderless)
                 }
             }
             .disabled(store.maker.isBusy)
@@ -530,7 +692,7 @@ private struct DrawnTurn: View {
         .padding(.trailing, 48)
         .alert("スタンプの文字", isPresented: $writing) {
             TextField("入れる文字", text: $words)
-            Button("決定") { store.maker.set(words: String(String.UnicodeScalarView(words.unicodeScalars.prefix(Drawing.mostWords)))) }
+            Button("決定") { store.maker.set(words: String(String.UnicodeScalarView(words.unicodeScalars.prefix(Drawing.mostWords))), store) }
             Button("キャンセル", role: .cancel) {}
         } message: { Text("\(Drawing.mostWords)文字まで。空にすると消えます。") }
     }

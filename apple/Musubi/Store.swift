@@ -1174,7 +1174,7 @@ final class Store {
         (savedDrafts, drafts) = (state.drafts, state.drafts.merging(drafts) { $1 })
         outgoing = state.outgoing + lost
         stickers = (try? vault.stickers()) ?? []
-        if let saved = try? vault.stickerSet() { maker.restore(saved, self) }
+        maker.restore(talk: try? vault.work(.talk), set: try? vault.work(.set), self)
         if damaged { error = "この端末の控えが壊れていたか、なくなっていました。読めた分だけ残しましたが、これまでの会話、書きかけの文、送れていなかったメッセージに、欠けがあるかもしれません。" }
         if !loaded, let home = state.home.flatMap({ try? JSONDecoder().decode(Home.self, from: Data($0.utf8)) }), home.me.id == account {
             loaded = true
@@ -1915,12 +1915,11 @@ final class Store {
     func aboutStickers() async throws -> StickerMaker.About { try await API.call("GET", "/v1/stickers", token: token) }
     /// When it makes sense to hear of them. Only once.
     func askToNotify() async { if await Reminders.askOnce() { await registerPush() } }
-    @discardableResult func keep(set text: String?) -> Bool { kept { vault throws -> Void in try vault.keep(stickerSet: text) } != nil }
+    @discardableResult func keep(_ work: Vault.StickerWork, _ text: String?) -> Bool { kept { vault throws -> Void in try vault.keep(work, text) } != nil }
     func order(_ order: StickerSet.Asked) async throws { _ = try await API.fetch("/v1/stickers/sets", token: token, for: order) }
     func progress(of id: String) async throws -> StickerSet.Progress { try await API.call("GET", "/v1/stickers/sets/\(id)", token: token) }
     func fetchSticker(_ n: Int, of id: String) async throws -> Data { try await API.fetch("/v1/stickers/sets/\(id)/\(n)", token: token) }
     func clearSet(_ id: String) async throws { let _: Empty = try await API.call("DELETE", "/v1/stickers/sets/\(id)", token: token) }
-    func draw(_ wish: StickerMaker.Wish) async throws -> Data { try await API.fetch("/v1/stickers", token: token, for: wish) }
 
     // MARK: The AI
 

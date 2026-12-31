@@ -1,6 +1,6 @@
 //! Stickers that people have drawn for them. The device sends a wish in words, and maybe a sticker of
-//! its owner's or a photo to go by, and gets one picture back. Neither is stored or logged here. Of several at once,
-//! which takes minutes, it can ask and then close: they lie here, sealed, until it fetches them. The painter is
+//! its owner's or a photo to go by, or several wishes for one character. As that takes minutes, it can ask and then
+//! close: all of it lies here, sealed, until it fetches what came of it. Nothing of it is logged. The painter is
 //! OpenAI, asked through Tachyon's model gateway, and neither is told who asks. The words on a sticker are put there by the device.
 use std::{collections::HashSet, sync::Mutex, time::Duration};
 
@@ -28,10 +28,7 @@ const MOST_WISH: usize = 300;
 /// Of the picture to go by. In base64 it fits into what a request may have.
 const MOST_MODEL: usize = 700 << 10;
 const MOST_PICTURE: usize = 8 << 20;
-/// The device waits for 60 seconds, as in assist.rs.
-const LONGEST: Duration = Duration::from_secs(55);
-/// While nobody waits for it.
-const LONGEST_ASIDE: Duration = Duration::from_secs(150);
+const LONGEST: Duration = Duration::from_secs(150);
 const MOST_IN_SET: usize = 8;
 const AT_ONCE: usize = 4;
 const TRIES: i64 = 3;
@@ -44,7 +41,7 @@ const JPEG: &[u8] = b"\xff\xd8\xff";
 pub struct Painter {
     way: Option<Way>,
     all_per_day: i64,
-    /// Who draws for sets, and what they are at.
+    /// Who draws, and what they are at.
     hands: tokio::sync::Semaphore,
     taken: Mutex<HashSet<(String, i64)>>,
 }
@@ -79,7 +76,7 @@ impl Painter {
     }
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum Style {
     Simple,
@@ -99,17 +96,6 @@ impl Style {
             Self::Plush => "photo-like felt plush toy",
         }
     }
-}
-
-#[derive(Deserialize)]
-pub struct Wish {
-    wish: String,
-    /// Up to the painter if there is none.
-    #[serde(default)]
-    style: Option<Style>,
-    /// A picture to go by, in base64. A PNG is a sticker: the same character again, or this one with a change. A JPEG is a photo.
-    #[serde(default)]
-    from: Option<String>,
 }
 
 fn prompt(wish: &str, style: Option<Style>, from: Option<&[u8]>) -> String {
@@ -203,50 +189,27 @@ fn model(text: &str) -> Result<Vec<u8>, ApiError> {
     BASE64_STANDARD.decode(text).ok().filter(|p| (p.starts_with(PNG) || p.starts_with(JPEG)) && p.len() <= MOST_MODEL).ok_or(bad("もとにする絵を読み取れません"))
 }
 
-pub async fn draw(Ctx(state): Ctx<State>, me: Me, Json(asked): Json<Wish>) -> Result<Response, ApiError> {
-    may_ask(&me)?;
-    let wish = asked.wish.trim();
-    check(wish)?;
-    let from = match &asked.from {
-        None => None,
-        Some(text) => Some(model(text)?),
-    };
-    let way = state.painter.way.as_ref().ok_or(OFF)?;
-    let day = today();
-    let mut tx = state.write().await?;
-    count(&state, &mut tx, &me.0.id, day, 1).await?;
-    tx.commit().await?;
-    let prompt = prompt(wish, asked.style, from.as_deref());
-    let done = clock::here(clock::within(LONGEST, way.draw(&prompt, from.as_deref()))).await.unwrap_or_else(|| Err(Failure::Broken("too slow".into())));
-    match done {
-        Ok(png) => Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png).into_response()),
-        // This one counts, so that nobody tries for hours.
-        Err(Failure::Refused) => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "この内容の絵は作れません。言葉を変えてお試しください")),
-        Err(Failure::Broken(why)) => {
-            tracing::error!(%why, "no sticker");
-            db::query("UPDATE painted SET n = n - 1 WHERE user_id = ? AND day = ? AND n > 0").bind(&me.0.id).bind(day).execute(&state.db).await?;
-            Err(ApiError(StatusCode::BAD_GATEWAY, "うまく作れませんでした。少し待ってから、もう一度お試しください"))
-        }
-    }
-}
-
-// ---- several at once, while the app may be closed ----
-
-/// All of one character.
+/// One wish, or several for the same character.
 #[derive(Deserialize)]
 pub struct Order {
     /// Chosen at random by the device, so that asking again does no harm.
     id: String,
     /// Made by the device for this alone, to seal all of it with.
     key: String,
-    from: String,
+    /// A picture to go by, in base64. A PNG is a sticker: the same character again, or this one with a change. A JPEG is a photo.
+    #[serde(default)]
+    from: Option<String>,
+    /// Up to the painter if there is none.
+    #[serde(default)]
+    style: Option<Style>,
     wishes: Vec<String>,
 }
 
 /// What is kept of an order until all is drawn.
 #[derive(Serialize, Deserialize)]
 struct Asked {
-    from: String,
+    from: Option<String>,
+    style: Option<Style>,
     wishes: Vec<String>,
 }
 
@@ -291,14 +254,14 @@ pub async fn order(Ctx(state): Ctx<State>, me: Me, Json(new): Json<Order>) -> Ap
         return Err(bad("スタンプの頼み方が正しくありません"));
     }
     new.wishes.iter().try_for_each(|wish| check(wish.trim()))?;
-    model(&new.from)?;
+    new.from.as_deref().map(model).transpose()?;
     if state.painter.way.is_none() || matches!(state.files, files::Files::Off) {
         return Err(OFF);
     }
     if db::query_scalar::<bool>("SELECT EXISTS (SELECT 1 FROM sets WHERE id = ?)").bind(&new.id).fetch_one(&state.db).await? {
         return my_set(&state, &me, &new.id).await.map(|()| Json(json!({})));
     }
-    let Some(asked) = seal(&new.key, json!(Asked { from: new.from, wishes: new.wishes.clone() }).to_string().as_bytes()) else { return Err(bad("スタンプの頼み方が正しくありません")) };
+    let Some(asked) = seal(&new.key, json!(Asked { from: new.from, style: new.style, wishes: new.wishes.clone() }).to_string().as_bytes()) else { return Err(bad("スタンプの頼み方が正しくありません")) };
     // Before anybody can begin with it.
     state.files.put(&asked_at(&new.id), asked.into()).await.map_err(unkept)?;
     let done = async {
@@ -415,8 +378,9 @@ pub async fn work(state: &State, most: Duration) {
     tokio::join!(hand(), hand(), hand(), hand());
 }
 
+/// The first of each order before the second of any, so that one wish does not wait for whole sets.
 async fn next(state: &State) -> Option<(String, i64)> {
-    let waiting: db::Result<Vec<(String, i64)>> = db::query_as("SELECT p.set_id, p.n FROM set_pieces p JOIN sets s ON s.id = p.set_id WHERE p.state = 'waiting' ORDER BY s.at, p.n LIMIT 100").fetch_all(&state.db).await;
+    let waiting: db::Result<Vec<(String, i64)>> = db::query_as("SELECT p.set_id, p.n FROM set_pieces p JOIN sets s ON s.id = p.set_id WHERE p.state = 'waiting' ORDER BY p.n, s.at LIMIT 100").fetch_all(&state.db).await;
     let waiting = waiting.map_err(|error| tracing::error!(%error, "drawing a set")).ok()?;
     let mut taken = state.painter.taken.lock().unwrap();
     let free = waiting.into_iter().find(|piece| !taken.contains(piece))?;
@@ -437,15 +401,16 @@ async fn paint(state: &State, set: &str, n: i64) -> db::Result<()> {
         let way = state.painter.way.as_ref().ok_or_else(|| broken("no key"))?;
         let sealed = state.files.get(&asked_at(set)).await.ok().flatten().ok_or_else(|| broken("the order is gone"))?;
         let asked: Asked = open(&key, &sealed).and_then(|o| serde_json::from_slice(&o).ok()).ok_or_else(|| broken("the order cannot be read"))?;
-        let (wish, from) = asked.wishes.get(n as usize).zip(BASE64_STANDARD.decode(&asked.from).ok()).ok_or_else(|| broken("the order is wrong"))?;
-        let prompt = prompt(wish.trim(), None, Some(&from));
-        let png = clock::here(clock::within(LONGEST_ASIDE, way.draw(&prompt, Some(&from)))).await.unwrap_or_else(|| Err(broken("too slow")))?;
+        let wish = asked.wishes.get(n as usize).ok_or_else(|| broken("the order is wrong"))?;
+        let from = asked.from.map(|f| BASE64_STANDARD.decode(f)).transpose().map_err(|_| broken("the order is wrong"))?;
+        let prompt = prompt(wish.trim(), asked.style, from.as_deref());
+        let png = clock::here(clock::within(LONGEST, way.draw(&prompt, from.as_deref()))).await.unwrap_or_else(|| Err(broken("too slow")))?;
         let sealed = seal(&key, &png).ok_or_else(|| broken("sealing"))?;
         state.files.put(&made_at(set, n), sealed.into()).await.map_err(|_| broken("keeping it"))
     };
     match outcome.await {
         Ok(()) => finish(state, set, n, "done").await,
-        // This one counts, as in `draw`.
+        // This one counts, so that nobody tries for hours.
         Err(Failure::Refused) => finish(state, set, n, "refused").await,
         Err(Failure::Broken(why)) => {
             tracing::error!(%why, "no sticker for a set");

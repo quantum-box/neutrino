@@ -69,7 +69,8 @@ class StickerSet(private val store: Store, val character: Bitmap) {
 
     /** [left]: what is still to be fetched, from its number in the order to its number here. */
     @Serializable private data class Order(val id: String, val key: String, val left: Map<Int, Int>, val isRedo: Boolean = false, val isSent: Boolean = false)
-    @Serializable class Asked(val id: String, val key: String, val from: String, val wishes: List<String>)
+    /** [from]: a picture to go by. */
+    @Serializable class Asked(val id: String, val key: String, val from: String?, val wishes: List<String>, val style: String? = null)
     @Serializable class Progress(val pieces: List<String>, /** Whether this phone will hear of it. */ val rings: Boolean = false)
     @Serializable private class SavedPiece(val pose: String, val words: String, val stage: Stage, val kept: String?, val trouble: String?)
     @Serializable private class Saved(val character: String, val redos: Int, val pieces: List<SavedPiece>, val orders: List<Order>)
@@ -102,15 +103,14 @@ class StickerSet(private val store: Store, val character: Bitmap) {
     /** Nobody wants the rest any more. */
     fun giveUp() {
         stop()
-        store.keepSet(null)
+        store.keepWork(Vault.Work.Set, null)
         for (order in orders) lasting.launch { try { store.clearSet(order.id) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         orders = emptyList()
     }
 
     private fun change(at: Int, to: (Piece) -> Piece) { pieces = pieces.mapIndexed { n, piece -> if (n == at) to(piece) else piece } }
 
-    private val picture by lazy { Base64.encodeToString(Drawing.png(character), Base64.NO_WRAP) }
-    private fun save() { store.keepSet(plain.encodeToString(Saved(picture, redos, pieces.map { SavedPiece(it.pose, it.words, it.stage, it.kept?.id, it.trouble) }, orders))) }
+    private fun save() { val picture = store.maker.code(character);  store.keepWork(Vault.Work.Set, plain.encodeToString(Saved(picture, redos, pieces.map { SavedPiece(it.pose, it.words, it.stage, it.kept?.id, it.trouble) }, orders))) }
 
     fun begin() { if (!isBegun) { isBegun = true; ask(pieces.indices.toList(), isRedo = false) } }
 
@@ -132,7 +132,6 @@ class StickerSet(private val store: Store, val character: Bitmap) {
     private fun ask(which: List<Int>, isRedo: Boolean) {
         trouble = null
         for (at in which) change(at) { it.copy(stage = Stage.Drawing, trouble = null) }
-        fun random(n: Int) = ByteArray(n).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
         orders = orders + Order(random(16), random(32), which.withIndex().associate { (n, at) -> n to at }, isRedo)
         // Before it is sent, so that it can be asked for whatever happens.
         save()
@@ -149,7 +148,7 @@ class StickerSet(private val store: Store, val character: Bitmap) {
                 if (Calls.isVisible) for (order in orders) step(order)
                 if (orders.isNotEmpty()) delay(if (Calls.isVisible) 2500 else 1000) else store.maker.look()
             }
-            if (isShown) Push.forgetStickers() else Push.stickers(done > 0)
+            if (isShown) Push.forgetStickers() else Push.stickers("set", done > 0)
         }
     }
 
@@ -184,9 +183,8 @@ class StickerSet(private val store: Store, val character: Bitmap) {
             if (order.left.isEmpty()) { store.clearSet(order.id); change(order, null) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             val status = (e as? ApiError)?.status ?: 0
-            // No answer, or none that says anything about this order. It may have got there, and asking again does no harm.
-            if (status == 0 || status in listOf(401, 408, 429) && order.isSent || status in listOf(500, 502, 504) || status == 503 && order.isSent) { trouble = e.message; return }
-            val why = if (order.isSent) "時間がたったので、受け取れませんでした。もう一度お試しください。" else e.message
+            if (isPassing(status, order.isSent)) { trouble = e.message; return }
+            val why = if (order.isSent) LOST else e.message
             if (!order.isSent && order.left.size == pieces.size) {
                 // Nothing has begun.
                 isBegun = false
@@ -194,7 +192,7 @@ class StickerSet(private val store: Store, val character: Bitmap) {
                 pieces = pieces.map { it.copy(stage = Stage.Waiting) }
             } else for (at in order.left.values) failed(order, at, why)
             orders = orders.filter { it.id != order.id }
-            if (isBegun) save() else store.keepSet(null)
+            if (isBegun) save() else store.keepWork(Vault.Work.Set, null)
         }
     }
 
@@ -232,8 +230,15 @@ class StickerSet(private val store: Store, val character: Bitmap) {
             "だいすき" to "大きなハートを抱きしめる",
         )
 
+        const val LOST = "時間がたったので、受け取れませんでした。もう一度お試しください。"
+
+        /** No answer, or none that says anything about this order. It may have got there, and asking again does no harm. */
+        fun isPassing(status: Int, isSent: Boolean) = status in listOf(0, 500, 502, 504) || isSent && status in listOf(401, 408, 429, 503)
+
+        fun random(n: Int) = ByteArray(n).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+
         /** What the server has drawn, sealed with the key of the order. */
-        private fun open(sealed: ByteArray, key: String): ByteArray? = maybe {
+        fun open(sealed: ByteArray, key: String): ByteArray? = maybe {
             val secret = SecretKeySpec(key.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), "AES")
             Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, sealed, 0, 12)) }.doFinal(sealed, 12, sealed.size - 12)
         }
@@ -241,6 +246,8 @@ class StickerSet(private val store: Store, val character: Bitmap) {
         fun restore(store: Store, text: String): StickerSet? = maybe {
             val saved = plain.decodeFromString<Saved>(text)
             val character = Drawing.decode(Base64.decode(saved.character, Base64.DEFAULT)) ?: return null
+            // As it was, so that the talk knows it again.
+            store.maker.know(character, saved.character)
             StickerSet(store, character).apply {
                 isBegun = true
                 redos = saved.redos

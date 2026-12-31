@@ -1,7 +1,7 @@
 //! Stickers on request: what the painter is told, and what stops it from costing too much.
 mod common;
 
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::Duration};
 
 use axum::{body::Bytes, http::{HeaderMap, StatusCode, Uri}, Json, Router};
 use base64::{prelude::BASE64_STANDARD, Engine};
@@ -56,9 +56,20 @@ async fn start(answers: Vec<(u16, Value)>, most: &'static str) -> (Server, Seen)
     (s, seen)
 }
 
-async fn ask(s: &Server, who: &Person, wish: Value) -> (u16, Vec<u8>) {
-    let reply = s.http.post(format!("http://{}/v1/stickers", s.base)).bearer_auth(&who.token).json(&wish).send().await.unwrap();
-    (reply.status().as_u16(), reply.bytes().await.unwrap().to_vec())
+/// As the chat does it: an order of one, that is cleared as soon as it is fetched.
+async fn ask(s: &Server, who: &Person, mut new: Value) -> (u16, Vec<u8>) {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let id = format!("{:032x}", COUNT.fetch_add(1, Ordering::Relaxed));
+    let wish = new.as_object_mut().unwrap().remove("wish").unwrap();
+    let (status, _) = s.post(&who.token, "/v1/stickers/sets", common::plus(new, json!({ "id": id, "key": KEY, "wishes": [wish] }))).await;
+    if status != 200 {
+        return (status, vec![]);
+    }
+    let how = finished(s, who, &id).await[0].clone();
+    let made = s.http.get(format!("http://{}/v1/stickers/sets/{id}/0", s.base)).bearer_auth(&who.token).send().await.unwrap();
+    let made = if how == "done" { unseal(&made.bytes().await.unwrap()) } else { vec![] };
+    assert_eq!(s.call(&who.token, reqwest::Method::DELETE, &format!("/v1/stickers/sets/{id}"), Value::Null).await.0, 200);
+    (match how.as_str().unwrap() { "done" => 200, "refused" => 422, _ => 502 }, made)
 }
 
 #[tokio::test]
@@ -83,6 +94,7 @@ async fn a_wish_becomes_a_picture_and_leaves_no_trace() {
     // Who asks is nobody's business.
     assert!(seen.iter().all(|(_, body)| !body.to_string().contains(&a.id) && !body.to_string().contains("aoi")));
 
+    assert!(kept(&s).is_empty());
     let tables: Vec<String> = chat_server::db::query_scalar("SELECT name FROM sqlite_schema WHERE type = 'table'").fetch_all(&s.state.db).await.unwrap();
     for table in tables {
         let columns: Vec<String> = chat_server::db::query_scalar("SELECT name FROM pragma_table_info(?)").bind(&table).fetch_all(&s.state.db).await.unwrap();
@@ -113,7 +125,7 @@ async fn trouble_costs_nothing_but_a_refusal_counts() {
     let refused = json!({ "message": "ProviderError: openai: Image generation failed (400): Your request was rejected by the safety system." });
     let (s, _) = start(vec![(500, json!({})), (400, json!({ "error": { "code": "billing" } })), (200, json!({ "data": [{ "b64_json": "R0lGODlh" }] })), (400, refused)], "300").await;
     let a = s.join("aoi").await;
-    for (status, left) in [(502, 20), (502, 20), (502, 20), (422, 19)] {
+    for (status, left) in [(502, 20), (422, 19)] {
         assert_eq!(ask(&s, &a, json!({ "wish": "ねこ" })).await.0, status);
         assert_eq!(s.get(&a.token, "/v1/stickers").await["left"], left);
     }

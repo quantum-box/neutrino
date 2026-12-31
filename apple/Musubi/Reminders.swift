@@ -64,11 +64,11 @@ enum Reminders {
         })
     }
 
-    /// Stickers are there, and the person is elsewhere in the app.
-    static func tell(stickersMade isMade: Bool) {
+    /// Stickers are there, and the person is elsewhere in the app. `order`: what was asked for, so that a tap opens the right page.
+    static func tell(stickersMade isMade: Bool, order: String) {
         let content = UNMutableNotificationContent()
         (content.title, content.body, content.sound) = (isMade ? "スタンプができました" : "スタンプを描けませんでした", isMade ? "押すと見られます。" : "押すと、もう一度試せます。", .default)
-        content.userInfo = ["stickers": ""]
+        content.userInfo = ["stickers": order]
         Task { try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "stickers", content: content, trigger: nil)) }
     }
 
@@ -118,15 +118,15 @@ enum Reminders {
     final class Taps: NSObject, UNUserNotificationCenterDelegate {
         static let shared = Taps()
         var opened: String?
-        /// The notice that stickers are there was tapped.
-        var openedStickers = false
+        /// The order whose notice was tapped.
+        var openedStickers: String?
         /// The chat on screen, which needs no notice.
         var looking: String?
 
         // Not as `async`: those answer on another thread, and iOS ends the app for that.
         nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                                 withCompletionHandler answer: @escaping (UNNotificationPresentationOptions) -> Void) {
-            // While the app is open it finds out by itself: see StickerSet.
+            // While the app is open it finds out by itself: see StickerMaker and StickerSet.
             if notification.request.content.userInfo["stickers"] != nil, notification.request.trigger is UNPushNotificationTrigger { return answer([]) }
             let room = Note.open(notification.request.content.userInfo)?.room
             let isOnScreen = MainActor.assumeIsolated { room != nil && room == looking }
@@ -137,8 +137,8 @@ enum Reminders {
                                                 withCompletionHandler done: @escaping () -> Void) {
             let info = response.notification.request.content.userInfo
             let room = info["room"] as? String ?? Note.open(info)?.room
-            let isStickers = info["stickers"] != nil
-            MainActor.assumeIsolated { if isStickers { openedStickers = true } else { opened = room } }
+            let stickers = info["stickers"] as? String
+            MainActor.assumeIsolated { if let stickers { openedStickers = stickers } else { opened = room } }
             done()
         }
     }

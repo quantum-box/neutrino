@@ -112,8 +112,8 @@ object Push {
         val session = try { Secrets.certainSession() } catch (_: KeyError) { return add("", Line(0, came = now()), null) }
         if (session?.active != true) return
         data["warning"]?.let { return warn(it) }
-        // On screen it finds out by itself: see StickerSet.
-        data["stickers"]?.let { if (!Calls.isVisible) stickers(data["made"] != "0"); return }
+        // On screen it finds out by itself: see StickerMaker and StickerSet.
+        data["stickers"]?.let { if (!Calls.isVisible) stickers(it, data["made"] != "0"); return }
         val note = maybe { Secrets.noteKey() }?.let { Note.open(data["m"] ?: "", it) } ?: return add("", Line(0, came = now()), null)
         when (note.kind) {
             Note.Kind.Read -> keepOnly { room, line -> room != note.room || line.n > note.n }
@@ -232,12 +232,13 @@ object Push {
         notices.notify(MESSAGE + room, 0, made.build())
     }
 
-    fun stickers(isMade: Boolean) {
+    /** [order]: what was asked for, so that a tap opens the right page. */
+    fun stickers(order: String, isMade: Boolean) {
         if (!mayShow()) return
         notices.createNotificationChannel(NotificationChannel(STICKERS, "スタンプ", NotificationManager.IMPORTANCE_DEFAULT))
         notices.notify(STICKERS, 0, NotificationCompat.Builder(context, STICKERS).setSmallIcon(R.drawable.notice).setAutoCancel(true).setOnlyAlertOnce(true)
             .setContentTitle(if (isMade) "スタンプができました" else "スタンプを描けませんでした").setContentText(if (isMade) "押すと見られます。" else "押すと、もう一度試せます。")
-            .setContentIntent(open(Uri.fromParts("stickers", "set", null), null)).build())
+            .setContentIntent(open(Uri.fromParts("stickers", order, null), null)).build())
     }
     fun forgetStickers() = notices.cancel(STICKERS, 0)
 

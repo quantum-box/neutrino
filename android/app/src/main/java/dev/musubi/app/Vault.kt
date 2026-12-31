@@ -153,10 +153,12 @@ class Vault private constructor(val account: String, lock: Lock) {
     }
     fun dropSticker(id: String) { ask<_, Empty>("drop_sticker", mapOf("id" to id)) }
 
-    @Serializable private class SavedSet(val set: String? = null)
-    /** What [StickerSet] writes about itself. */
-    fun stickerSet(): String? = ask<_, SavedSet>("sticker_set", Empty()).set
-    fun keepStickerSet(set: String?) { ask<_, Empty>("keep_sticker_set", SavedSet(set)) }
+    enum class Work { Talk, Set }
+    @Serializable private class StickerWork(val text: String? = null)
+    @Serializable private class NewStickerWork(val name: String, val text: String?)
+    /** What [StickerMaker] and [StickerSet] write about themselves. */
+    fun stickerWork(of: Work): String? = ask<_, StickerWork>("sticker_work", mapOf("name" to of.name.lowercase())).text
+    fun keepStickerWork(of: Work, text: String?) { ask<_, Empty>("keep_sticker_work", NewStickerWork(of.name.lowercase(), text)) }
 
     /** The encrypted chats in this file. */
     suspend fun talk(token: String?, person: String, device: String): Talk {

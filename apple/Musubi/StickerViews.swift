@@ -111,7 +111,7 @@ struct StickerPicker: View {
                             Button { store.send(sticker, to: room); dismiss() } label: { OwnStickerImage(sticker: sticker).contentShape(.rect) }
                                 .buttonStyle(.plain).accessibilityHint("送信します")
                                 .contextMenu {
-                                    Button("同じキャラで作る", systemImage: "sparkles") { store.maker.begin(from: sticker); making = true }
+                                    Button("同じキャラで作る", systemImage: "sparkles") { store.maker.begin(from: sticker, store); making = true }
                                     Button("削除", systemImage: "trash", role: .destructive) { dropping = sticker }
                                 }
                         }
@@ -137,7 +137,7 @@ struct StickerPicker: View {
             } message: { _ in Text("自分のスタンプから消えます。送ったものは、トークに残ります。") }
         }
         // One that is being made shows again.
-        .onAppear { if !store.maker.turns.isEmpty || store.maker.set?.isBusy == true { making = true } }
+        .onAppear { if store.maker.comesFirst { making = true } }
         #if os(iOS)
         .onChange(of: making) { if making { height = .large } }
         .presentationDetents([.medium, .large], selection: $height)
