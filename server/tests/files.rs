@@ -79,3 +79,23 @@ async fn whoever_was_taken_out_keeps_what_they_saw() {
     assert_eq!(put(&s, &b, room, &"b".repeat(32), vec![1]).await, 404);
     assert_eq!(s.call(&b.token, Method::GET, "/v1/home", Value::Null).await.0, 200);
 }
+
+#[tokio::test]
+async fn only_whoever_sent_a_photo_can_take_it_back() {
+    let s = Server::start(None).await;
+    let (a, b) = (s.join("aoi").await, s.join("haru").await);
+    let room = s.befriend(&a, &b, "haru").await;
+    assert_eq!(put(&s, &a, &room, NAME, vec![1, 2]).await, 200);
+    let remove = async |who: &Person, room: &str, file: &str| s.call(&who.token, Method::DELETE, &format!("/v1/mls/rooms/{room}/files/{file}"), Value::Null).await.0;
+    // The answer tells nobody whether there is one.
+    assert_eq!(remove(&b, &room, NAME).await, 200);
+    assert_eq!(remove(&a, "another", NAME).await, 200);
+    assert_eq!(get(&s, &b.token, &room, NAME).await, (200, vec![1, 2]));
+    assert_eq!(remove(&a, &room, "..%2Fx").await, 404);
+    for _ in 0..2 {
+        assert_eq!(remove(&a, &room, NAME).await, 200);
+        assert_eq!(get(&s, &b.token, &room, NAME).await.0, 404);
+    }
+    let left: i64 = chat_server::db::query_scalar("SELECT COUNT(*) FROM files").fetch_one(&s.state.db).await.unwrap();
+    assert_eq!(left, 0);
+}

@@ -16,7 +16,18 @@ struct ChatView: View {
     @State private var chosen: [PhotosPickerItem] = []
     @State private var opened: Message?
     @State private var position = ScrollPosition(edge: .bottom)
+    /// Where to go next.
+    @State private var target: Target?
+    @State private var unsending: Message?
+    /// The one that somebody asked to see.
+    @State private var found: Int64?
+    /// Where what I had not read begins. It stays while the chat is open.
+    @State private var firstNew: Int64?
+    @State private var readBefore: Int64?
+    @State private var hasLooked = false
     @FocusState private var focused: Bool
+
+    private struct Target: Equatable { let id: String, anchor: UnitPoint, asked = UUID() }
 
     enum Sheet: Hashable, Identifiable {
         case members, report, stickers, poll(String), plan(String), change(Card), assist(AssistSheet.What)
@@ -38,7 +49,13 @@ struct ChatView: View {
         messages.last { $0.isSaid && $0.senderId == me && readers(of: $0) > 0 }?.seq
     }
 
-    var body: some View {
+    private var talk: some View {
+        ScrollViewReader { list in
+            scroll.onChange(of: target) { if let target { list.scrollTo(target.id, anchor: target.anchor) } }
+        }
+    }
+
+    private var scroll: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if room.isSecretary, messages.isEmpty, !store.outgoing.contains(where: { $0.roomId == room.id }) {
@@ -72,8 +89,24 @@ struct ChatView: View {
         .scrollPosition($position)
         // Rows of different heights and a long draft leave the anchor short of the end.
         .task {
+            readBefore = store.room(room.id)?.reads[me] ?? 0
             try? await Task.sleep(for: .milliseconds(50))
-            position.scrollTo(edge: .bottom)
+            if store.jump?.room == room.id { return jump() }
+            lookForNew()
+            // Both at once would end at the bottom.
+            if target == nil { position.scrollTo(edge: .bottom) }
+        }
+        .onChange(of: store.jump) { jump() }
+        .onChange(of: messages.last?.seq) { lookForNew() }
+        .onChange(of: store.isCaughtUp) { lookForNew() }
+        .onChange(of: store.replying[room.id]?.id) { _, id in
+            guard let id else { return }
+            focused = true
+            // The keyboard must not cover what is being answered.
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                if store.replying[room.id]?.id == id { withAnimation { target = Target(id: id, anchor: .bottom) } }
+            }
         }
         // Go to what I just sent, even from further up.
         .onChange(of: store.outgoing.last { $0.roomId == room.id }?.id) { _, id in if id != nil { toBottom() } }
@@ -93,10 +126,27 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             .padding(.horizontal, 16).padding(.top, 8)
                     }
+                    if let about = store.replying[room.id] {
+                        HStack {
+                            Quote(reply: about.quoted, me: me).frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityElement(children: .combine).accessibilityHint("返信を書いています")
+                            Button("返信をやめる", systemImage: "xmark") { store.replying[room.id] = nil }
+                                .labelStyle(.iconOnly).buttonStyle(.plain).frame(width: 44, height: 44).contentShape(.rect)
+                        }
+                        .padding(.leading, 14)
+                        .background(.background, in: .rect(cornerRadius: 21))
+                        .overlay { RoundedRectangle(cornerRadius: 21).stroke(.quaternary) }
+                        .padding(.horizontal, 12).padding(.top, 8)
+                    }
                     composer
                 }
             }
         }
+    }
+
+    // Apart from the rest: all in one is too much for the compiler.
+    var body: some View {
+        talk
         .navigationTitle(room.name(for: me))
         .toolbar {
             if room.kind == "group" {
@@ -134,6 +184,10 @@ struct ChatView: View {
         #else
         .sheet(item: $opened) { message in if let photo = message.photo { PhotoPage(message: message, photo: photo) } }
         #endif
+        .alert("送信を取り消しますか？", isPresented: .init(get: { unsending != nil }, set: { if !$0 { unsending = nil } }), presenting: unsending) { message in
+            Button("取り消す", role: .destructive) { Task { await store.unsend(message) } }
+            Button("やめる", role: .cancel) {}
+        } message: { _ in Text("相手の画面からも消え、取り消したことが表示されます。もう読まれたり、コピーされたりしているかもしれません。") }
         .modifier(DeleteBot(bot: deleting ? bot : nil) { deleting = false })
         // Makes way for an invite opened from outside the app.
         .onChange(of: store.openedInvite) { _, code in if code != nil { (sheet, opened) = (nil, nil) } }
@@ -156,6 +210,34 @@ struct ChatView: View {
 
     private func toBottom() {
         withAnimation { position.scrollTo(edge: .bottom) }
+    }
+
+    private func jump() {
+        guard let jump = store.jump, jump.room == room.id, store.messages[room.id] != nil else { return }
+        (store.jump, hasLooked) = (nil, true)
+        show(jump.seq)
+    }
+
+    private func show(_ seq: Int64) {
+        guard store.reach(seq, in: room.id), let id = messages.first(where: { $0.seq == seq })?.id else { return }
+        Task {
+            // The rows before it may only just have come.
+            try? await Task.sleep(for: .milliseconds(50))
+            target = Target(id: id, anchor: .center)
+            withAnimation { found = seq }
+            try? await Task.sleep(for: .milliseconds(1600))
+            if found == seq { withAnimation { found = nil } }
+        }
+    }
+
+    private func lookForNew() {
+        guard !hasLooked, !room.isSecretary, let readBefore, store.messages[room.id] != nil else { return }
+        let first = messages.first { $0.seq > readBefore && $0.isSaid && $0.senderId != me }
+        let isNew = first != nil && firstNew == nil
+        firstNew = first?.seq
+        // More may still come from while the app was closed.
+        if store.isCaughtUp { hasLooked = true }
+        if isNew, let first { target = Target(id: first.id, anchor: .init(x: 0.5, y: 0.3)) }
     }
 
     // MARK: Messages
@@ -181,6 +263,15 @@ struct ChatView: View {
                 Text("\(Text(message.date.day).bold()) \(message.date.clock)")
                     .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 10)
             }
+            if message.seq == firstNew {
+                HStack(spacing: 12) {
+                    VStack { Divider() }
+                    Text("ここから未読").font(.caption.weight(.medium)).foregroundStyle(theme.accent).fixedSize()
+                    VStack { Divider() }
+                }
+                .padding(.vertical, 8)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            }
             if message.missing > 0 { event("この前に、届かなかったメッセージが\(message.missing)件あります") }
             if message.isSaid {
                 said(message, mine: mine, newSpeaker: newSpeaker, showsRead: showsRead)
@@ -191,6 +282,7 @@ struct ChatView: View {
             }
         }
         .padding(.top, newSpeaker ? 10 : 2)
+        .background(theme.accent.opacity(message.seq == found ? 0.3 : 0), in: .rect(cornerRadius: 18))
     }
 
     /// Something that happened, rather than something said.
@@ -207,6 +299,7 @@ struct ChatView: View {
                     .accessibilityHidden(true)
             }
             content(message, mine: mine).frame(maxWidth: 480, alignment: mine ? .trailing : .leading)
+            if !message.reactions.isEmpty { Reactions(message: message, me: me) }
             if room.isSecretary, store.thinking == nil, store.online, store.isUnanswered(message) {
                 // It failed, or the app was closed, or this was written on another device.
                 Button("返事をもらう", systemImage: "arrow.clockwise") { Task { await store.answer(message.clientId) } }.buttonStyle(.bordered)
@@ -232,9 +325,9 @@ struct ChatView: View {
         } else if let answer = message.answer {
             AnswerView(answer: answer, request: request(of: message, answer), isSettled: messages.contains { $0.answer?.to == answer.to && $0.answer?.wantsChat == false }, open: open)
         } else if let photo = message.photo {
-            PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }
+            PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }.contextMenu { menu(message, mine: mine) }
         } else if let sticker = message.sticker {
-            StickerBubble(message: message, id: sticker, mine: mine)
+            StickerBubble(message: message, id: sticker, mine: mine).contextMenu { menu(message, mine: mine) }
         } else if let call = message.call {
             CallBubble(message: message, call: call, room: room, mine: mine)
         } else {
@@ -243,24 +336,62 @@ struct ChatView: View {
     }
 
     private func bubble(_ message: Message, mine: Bool) -> some View {
-        Text(message.body.linked(underlined: mine)).modifier(Bubble(mine: mine))
-            .accessibilityLabel("\(mine ? "自分" : store.user(message.senderId).name)、\(message.body)")
-            .accessibilityValue(message.date.clock)
-            .contextMenu {
-                Section(message.date.clock + (message.again ? "・あとから届きました" : "")) {
-                    Button("コピー", systemImage: "doc.on.doc") { copyText(message.body) }
-                    if canPost {
-                        Button("投票にする", systemImage: "chart.bar") { sheet = .poll(message.body) }
-                        Button("予定にする", systemImage: "calendar") { sheet = .plan(message.body) }
+        let about = message.reply.map { "、\($0.of == me ? "自分" : store.user($0.of).name)の「\($0.words)」への返信" } ?? ""
+        return VStack(alignment: .leading, spacing: 6) {
+            if let reply = message.reply {
+                Button { if let seq = reply.seq { show(seq) } } label: { Quote(reply: reply, me: me).contentShape(.rect) }
+                    .buttonStyle(.plain).disabled(reply.seq == nil).accessibilityHidden(true)
+            }
+            Text(message.body.linked(underlined: mine))
+                .accessibilityLabel("\(mine ? "自分" : store.user(message.senderId).name)\(about)、\(message.body)")
+                .accessibilityValue(message.date.clock)
+                .accessibilityActions { if let seq = message.reply?.seq { Button("元のメッセージを見る") { show(seq) } } }
+        }
+        .modifier(Bubble(mine: mine))
+        .contextMenu { menu(message, mine: mine) }
+    }
+
+    /// Everything that can be done about something that was said.
+    @ViewBuilder private func menu(_ message: Message, mine: Bool) -> some View {
+        if canPost {
+            let given = message.reactions.first { $0.who.contains(me) }?.emoji
+            ControlGroup {
+                ForEach(Emoji.all, id: \.self) { emoji in
+                    Button { Task { await store.react(emoji == given ? nil : emoji, to: message) } } label: {
+                        Label { Text(emoji) } icon: { Emoji.image(emoji, chosen: emoji == given) }
                     }
+                    .accessibilityAddTraits(emoji == given ? .isSelected : [])
                 }
             }
+            .controlGroupStyle(.palette)
+            .menuActionDismissBehavior(.enabled)
+        }
+        Section(message.date.clock + (message.again ? "・あとから届きました" : "")) {
+            if message.photo != nil { Button("開く", systemImage: "photo") { opened = message } }
+            if canPost { Button("返信", systemImage: "arrowshape.turn.up.left") { store.replying[room.id] = message } }
+            if message.isText { Button("コピー", systemImage: "doc.on.doc") { copyText(message.body) } }
+            if canPost, message.isText {
+                Button("投票にする", systemImage: "chart.bar") { sheet = .poll(message.body) }
+                Button("予定にする", systemImage: "calendar") { sheet = .plan(message.body) }
+            }
+            if canPost, mine, message.canBeUnsent { Button("送信を取り消す", systemImage: "arrow.uturn.backward", role: .destructive) { unsending = message } }
+        }
     }
 
     private func pending(_ item: Outgoing) -> some View {
         VStack(alignment: .trailing, spacing: 4) {
             Group {
-                if let sticker = item.sticker { StickerImage(id: sticker) } else { Text(item.body).modifier(Bubble(mine: true)) }
+                if let sticker = item.sticker { StickerImage(id: sticker) } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        // From what is on screen: it will be looked up again once it is out.
+                        if let about = item.reply {
+                            Quote(reply: store.messages[room.id]?.first { $0.clientId == about.to && $0.senderId == about.of }?.quoted
+                                  ?? .init(to: about.to, of: about.of, seq: nil, kind: "unknown", body: ""), me: me)
+                        }
+                        Text(item.words)
+                    }
+                    .modifier(Bubble(mine: true))
+                }
             }
             .opacity(0.6)
             if item.held {
@@ -347,7 +478,7 @@ struct ChatView: View {
     private func send() {
         let body = trimmed
         guard !body.isEmpty else { return }
-        store.send(body, to: room.id)
+        store.say(body, to: room.id)
     }
 
 }
@@ -360,6 +491,78 @@ private extension View {
         } else {
             safeAreaInset(edge: .bottom, spacing: 0, content: content)
         }
+    }
+}
+
+/// The ones on offer. Others show too, if a newer app sends them.
+private enum Emoji {
+    static let all = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+
+    /// Menus only take pictures.
+    @MainActor static func image(_ emoji: String, chosen: Bool) -> Image {
+        let key = emoji + (chosen ? "*" : "")
+        if let known = drawn[key] { return known }
+        let renderer = ImageRenderer(content: Text(emoji).font(.system(size: chosen ? 22 : 26)).padding(chosen ? 4 : 0).background(chosen ? Color.accentColor.opacity(0.35) : .clear, in: .circle))
+        renderer.scale = 3
+        guard let picture = renderer.cgImage else { return Image(systemName: "face.smiling") }
+        let image = Image(decorative: picture, scale: 3).renderingMode(.original)
+        drawn[key] = image
+        return image
+    }
+    @MainActor private static var drawn: [String: Image] = [:]
+}
+
+/// Who said what is answered, and the beginning of it.
+private struct Quote: View {
+    @Environment(Store.self) private var store
+    let reply: Message.Reply, me: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(reply.of == me ? "自分" : store.user(reply.of).name).font(.caption.bold()).lineLimit(1)
+            Text(reply.words).font(.footnote).lineLimit(2).opacity(0.85)
+        }
+        .padding(.leading, 11)
+        .overlay(alignment: .leading) { Capsule().frame(width: 3).opacity(0.5) }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Below what they are about. A tap tells who they are from.
+private struct Reactions: View {
+    @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
+    let message: Message, me: String
+    @State private var showsWho = false
+
+    var body: some View {
+        Button { showsWho = true } label: {
+            HStack(spacing: 4) {
+                ForEach(message.reactions, id: \.emoji) { given in
+                    HStack(spacing: 4) {
+                        Text(given.emoji)
+                        if given.who.count > 1 { Text("\(given.who.count)").font(.footnote.weight(.medium)) }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(given.who.contains(me) ? AnyShapeStyle(theme.accent.opacity(0.2)) : AnyShapeStyle(Color.received), in: .capsule)
+                }
+            }
+            .font(.subheadline)
+        }
+        .buttonStyle(.plain).fixedSize()
+        .popover(isPresented: $showsWho) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(message.reactions, id: \.emoji) { given in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) { Text(given.emoji); Text(names(given)) }
+                }
+            }
+            .padding(16).frame(maxWidth: 280).presentationCompactAdaptation(.popover)
+        }
+        .accessibilityLabel("リアクション、" + message.reactions.map { "\($0.emoji) \(names($0))" }.joined(separator: "、"))
+    }
+
+    private func names(_ given: Message.Reaction) -> String {
+        given.who.map { $0 == me ? "自分" : store.user($0).name }.joined(separator: "、")
     }
 }
 

@@ -67,6 +67,9 @@ private struct TalkView: View {
     @Binding var selection: String?
     @State private var sheet: Sheet?
     @State private var search = ""
+    /// What was said with these words, and what that was the answer to.
+    @State private var hits: [Hit] = []
+    @State private var searched = ""
 
     enum Sheet: Hashable, Identifiable {
         case friend, group, account, devices, invite(Invite.Code), opened(OpenedCode)
@@ -110,6 +113,14 @@ private struct TalkView: View {
                         }
                     }
                     Section("トーク") { rows }
+                } else if !hits.isEmpty {
+                    if !rooms.isEmpty { Section("トーク") { rows } }
+                    Section("メッセージ") {
+                        ForEach(hits) { hit in
+                            Button { (store.jump, selection) = (.init(room: hit.roomId, seq: hit.seq), hit.roomId) } label: { HitRow(hit: hit, me: me) }
+                                .buttonStyle(.plain).selectionDisabled()
+                        }
+                    }
                 } else {
                     rows
                 }
@@ -117,6 +128,18 @@ private struct TalkView: View {
             .listStyle(.plain)
             .overlay { empty }
             .searchable(text: $search, prompt: "検索")
+            .task(id: search) {
+                let words = search.trimmingCharacters(in: .whitespaces)
+                if words.isEmpty { hits = [] } else {
+                    // Not for every letter.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { return }
+                    let found = await store.search(words)
+                    guard !Task.isCancelled else { return }
+                    hits = found
+                }
+                searched = search
+            }
             .navigationTitle(!store.online ? "接続中…" : store.catchingUp ? "受信中…" : "トーク")
             .navigationSplitViewColumnWidth(min: 280, ideal: 340)
             .toolbar {
@@ -186,9 +209,9 @@ private struct TalkView: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if rooms.isEmpty, store.loaded {
+        if rooms.isEmpty, hits.isEmpty, store.loaded {
             if !search.isEmpty {
-                ContentUnavailableView.search(text: search)
+                if searched == search { ContentUnavailableView.search(text: search) }
             } else if store.requests.isEmpty {
                 ContentUnavailableView {
                     Label("トークはまだありません", systemImage: "message")
@@ -198,6 +221,29 @@ private struct TalkView: View {
                     Button("友だちを追加") { sheet = .friend }.buttonStyle(.borderedProminent).tint(theme.fill)
                 }
             }
+        }
+    }
+}
+
+/// Something that was said. A tap goes there.
+private struct HitRow: View {
+    @Environment(Store.self) private var store
+    let hit: Hit
+    let me: String
+
+    var body: some View {
+        if let room = store.room(hit.roomId) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(room.name(for: me)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(hit.date.short).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text((hit.senderId == me ? "自分：" : room.kind == "group" ? "\(store.user(hit.senderId).name)：" : "") + hit.body)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .contentShape(.rect)
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -251,7 +297,7 @@ private struct RoomRow: View {
 
     private var preview: String {
         if let draft = store.drafts[room.id], !draft.isEmpty { return "下書き：\(draft)" }
-        if let waiting = store.outgoing.last(where: { $0.roomId == room.id }) { return (waiting.held ? "未送信：" : "送信待ち：") + waiting.body }
+        if let waiting = store.outgoing.last(where: { $0.roomId == room.id }) { return (waiting.held ? "未送信：" : "送信待ち：") + waiting.words }
         if isInvited { return "招待が届いています" }
         if case .another = store.stop(in: room) { return "この端末では、まだ使えません" }
         return room.lastMessage.map { store.text(of: $0, in: room) } ?? "まだメッセージはありません"

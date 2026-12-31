@@ -82,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import java.text.Normalizer
 import kotlinx.coroutines.launch
 
+import kotlinx.coroutines.delay
+
 @Composable fun HomeScreen() {
     val nav = LocalNav.current
     Scaffold(contentWindowInsets = WindowInsets(0), bottomBar = {
@@ -130,6 +132,15 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     DisposableEffect(place, list) { onDispose { place.index = list.firstVisibleItemIndex; place.offset = list.firstVisibleItemScrollOffset } }
     val search = place.search?.trim() ?: ""
     val rooms = remember(store.rooms, search, me) { plainForm(search).let { word -> store.rooms.filter { !it.isSecretary && plainForm(it.name(me)).contains(word) } } }
+    var hits: List<Hit> by remember { mutableStateOf(emptyList()) }
+    /** What [hits] are for. */
+    var searched by remember { mutableStateOf("") }
+    LaunchedEffect(search) {
+        // Not for every letter.
+        if (search.isNotEmpty()) delay(200)
+        hits = if (search.isEmpty()) emptyList() else store.search(search)
+        searched = search
+    }
     BackHandler(place.search != null) { place.search = null }
 
     Scaffold(Modifier.imePadding(), floatingActionButton = { if (place.search == null) NewChat() }, topBar = {
@@ -158,9 +169,14 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
                     }
                     if ((store.requests.isNotEmpty() || store.joined.isNotEmpty()) && rooms.isNotEmpty()) item("talk") { Heading("トーク") }
                 }
+                if (search.isNotEmpty() && rooms.isNotEmpty() && hits.isNotEmpty()) item("talk") { Heading("トーク") }
                 items(rooms, { "room:${it.id}" }) { RoomRow(it, me) }
-                if (rooms.isEmpty() && store.loaded) {
-                    if (search.isNotEmpty()) item("empty") { Nothing("「$search」は見つかりませんでした", null) }
+                if (search.isNotEmpty() && hits.isNotEmpty()) {
+                    item("said") { Heading("メッセージ") }
+                    items(hits, { "hit:${it.roomId}:${it.seq}" }) { HitRow(it, me) }
+                }
+                if (rooms.isEmpty() && hits.isEmpty() && store.loaded) {
+                    if (search.isNotEmpty()) { if (searched == search) item("empty") { Nothing("「$search」は見つかりませんでした", null) } }
                     else if (store.requests.isEmpty()) item("empty") { Nothing("トークはまだありません", "友だちを追加すると、ここに表示されます。") { nav.open(Screen.AddFriend) } }
                 }
             }
@@ -231,6 +247,22 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
 /** At the largest text sizes the words need the whole width. */
 @Composable private fun isLargeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
+/** Something that was said. A tap goes there. */
+@Composable private fun HitRow(hit: Hit, me: String) {
+    val store = LocalStore.current
+    val nav = LocalNav.current
+    val room = store.rooms.firstOrNull { it.id == hit.roomId } ?: return
+    val quiet = LocalColors.current.quiet
+    Column(Modifier.fillMaxWidth().clickable { store.jump = Store.Jump(hit.roomId, hit.seq); nav.open(Screen.Chat(hit.roomId)) }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(room.name(me), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(hit.createdAt.short, color = quiet, style = MaterialTheme.typography.bodyMedium)
+        }
+        val who = if (hit.senderId == me) "自分：" else if (room.kind == "group") "${store.user(hit.senderId).name}：" else ""
+        Text(who + hit.body, color = quiet, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable private fun RoomRow(room: Room, me: String) {
     val store = LocalStore.current
     val nav = LocalNav.current
@@ -242,7 +274,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     val draft = store.drafts[room.id] ?: ""
     val preview = when {
         draft.isNotEmpty() -> "下書き：$draft"
-        waiting != null -> (if (waiting.held) "未送信：" else "送信待ち：") + waiting.body
+        waiting != null -> (if (waiting.held) "未送信：" else "送信待ち：") + waiting.words
         stop is Store.Stop.Invited -> "招待が届いています"
         stop is Store.Stop.Another -> "この端末では、まだ使えません"
         else -> room.lastMessage?.let { store.text(it) } ?: "まだメッセージはありません"

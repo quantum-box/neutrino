@@ -23,7 +23,6 @@ struct StickerBubble: View {
     var body: some View {
         StickerImage(id: id)
             .contentShape(.rect)
-            .contextMenu { Section(message.date.clock + (message.again ? "・あとから届きました" : "")) {} }
             .accessibilityElement()
             .accessibilityLabel("\(mine ? "自分" : store.user(message.senderId).name)、\(Sticker.words(id))")
             .accessibilityValue(message.date.clock)

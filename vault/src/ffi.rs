@@ -27,7 +27,10 @@ enum What {
     /// `broken` is a damaged file to take over from.
     Open { key: String, known: Vec<String>, next: String, broken: Option<String> },
     Close,
-    Page { room: String, limit: i64 },
+    /// `from`: everything from this place on, however much that is.
+    Page { room: String, limit: i64, #[serde(default)] from: Option<i64> },
+    /// `without`: rooms to leave out.
+    Search { words: String, without: Vec<String>, limit: usize },
     KeepHome { home: String },
     Queue { id: String, room: String, body: String, at: i64, #[serde(default)] kind: String },
     Hold { id: String },
@@ -86,8 +89,9 @@ fn answer(ask: Ask) -> Result<Value> {
     let vault = OPEN.lock().unwrap_or_else(|e| e.into_inner()).get(&ask.path).cloned().ok_or(Error::Closed)?;
     let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
     match ask.what {
-        What::Page { room, limit } => {
-            let (messages, more) = vault.page(&room, limit)?;
+        What::Search { words, without, limit } => return Ok(json!({ "hits": vault.search(&words, &without, limit)? })),
+        What::Page { room, limit, from } => {
+            let (messages, more) = vault.page_from(&room, limit, from)?;
             return Ok(json!({ "messages": messages, "more": more }));
         }
         What::KeepHome { home } => vault.keep_home(&home)?,

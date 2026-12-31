@@ -117,8 +117,14 @@ class Vault private constructor(val account: String, lock: Lock) {
     // What is in it
 
     @Serializable class Page(val messages: List<Message>, val more: Boolean)
-    @Serializable private class PageOf(val room: String, val limit: Int)
-    fun page(room: String, limit: Int): Page = ask("page", PageOf(room, limit))
+    @Serializable private class PageOf(val room: String, val limit: Int, val from: Long?)
+    /** [from]: at least everything from this place on. */
+    fun page(room: String, limit: Int, from: Long? = null): Page = ask("page", PageOf(room, limit, from))
+
+    @Serializable private class Search(val words: String, val without: List<String>, val limit: Int)
+    @Serializable private class Hits(val hits: List<Hit>)
+    /** The newest texts with all of these words. */
+    fun search(words: String, without: List<String>): List<Hit> = ask<_, Hits>("search", Search(words, without, 100)).hits
 
     fun keep(home: Home) { ask<_, Empty>("keep_home", mapOf("home" to plain.encodeToString(home))) }
 

@@ -63,6 +63,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -184,7 +185,7 @@ private fun size(width: Int, height: Int): DpSize {
     return if (shape > 1) DpSize(260.dp, 260.dp / shape) else DpSize(260.dp * shape, 260.dp)
 }
 
-@Composable internal fun PhotoBubble(message: Message, photo: Photo, mine: Boolean, open: () -> Unit) {
+@Composable internal fun PhotoBubble(message: Message, photo: Photo, mine: Boolean, onMenu: () -> Unit, open: () -> Unit) {
     val store = LocalStore.current
     var image: ImageBitmap? by remember(photo.file) { mutableStateOf(null) }
     var problem by remember(photo.file) { mutableStateOf(false) }
@@ -198,7 +199,7 @@ private fun size(width: Int, height: Int): DpSize {
     val who = if (mine) "自分" else store.user(message.senderId).name
     Box(Modifier.size(size(photo.w, photo.h)).clip(RoundedCornerShape(18.dp)).background(LocalColors.current.received)
         .clickable(onClickLabel = if (problem) "もう一度読み込む" else "開く") { if (problem) tries++ else open() }
-        .semantics(mergeDescendants = true) { contentDescription = "$who、写真"; stateDescription = message.createdAt.clock }, Alignment.Center) {
+        .semantics(mergeDescendants = true) { contentDescription = "$who、写真"; stateDescription = message.createdAt.clock; onLongClick("メニューを開く") { onMenu(); true } }, Alignment.Center) {
         val found = image
         if (found != null) Image(found, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else if (problem) Text("もう一度読み込む", Modifier.padding(8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)

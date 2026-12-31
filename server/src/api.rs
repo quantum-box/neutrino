@@ -106,7 +106,7 @@ pub fn app(state: State) -> Router {
         .route("/v1/mls/rooms/{id}", post(envelopes::create))
         .route("/v1/mls/rooms/{id}/envelopes", get(envelopes::after).post(envelopes::post))
         .route("/v1/mls/rooms/{id}/info", get(envelopes::info).put(envelopes::put_info))
-        .route("/v1/mls/rooms/{id}/files/{file}", get(crate::files::get).put(crate::files::put).layer(axum::extract::DefaultBodyLimit::max(crate::files::MOST_BYTES)))
+        .route("/v1/mls/rooms/{id}/files/{file}", get(crate::files::get).put(crate::files::put).delete(crate::files::remove).layer(axum::extract::DefaultBodyLimit::max(crate::files::MOST_BYTES)))
         .route("/v1/mls/rooms/{id}/signals", post(crate::calls::signal))
         .route("/v1/calls/servers", get(crate::calls::servers))
         .route("/v1/mls/welcomes/{id}", delete(envelopes::drop_welcome))

@@ -24,6 +24,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -72,9 +73,9 @@ class Sticker(val id: String, val title: String, @param:DrawableRes val picture:
         LocalColors.current.quiet, style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable internal fun StickerBubble(message: Message, id: String, mine: Boolean) {
+@Composable internal fun StickerBubble(message: Message, id: String, mine: Boolean, onMenu: () -> Unit) {
     val who = if (mine) "自分" else LocalStore.current.user(message.senderId).name
-    StickerImage(id, Modifier.clearAndSetSemantics { contentDescription = "$who、${Sticker.words(id)}"; stateDescription = message.createdAt.clock })
+    StickerImage(id, Modifier.clearAndSetSemantics { contentDescription = "$who、${Sticker.words(id)}"; stateDescription = message.createdAt.clock; onLongClick("メニューを開く") { onMenu(); true } })
 }
 
 /** One tap sends it. */

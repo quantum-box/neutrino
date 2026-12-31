@@ -36,6 +36,9 @@ import kotlinx.serialization.Serializable
     val photo: Photo? = null,
     /** Which one it is. This app may not have it yet. */
     val sticker: String? = null,
+    /** What it answers, as this device knows it. */
+    val reply: Reply? = null,
+    val reactions: List<Reaction> = emptyList(),
     val call: CallLine? = null,
 ) {
     val id: String get() = "$senderId:$clientId"
@@ -44,6 +47,25 @@ import kotlinx.serialization.Serializable
     val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || sticker != null || call != null
     /** What it says, in words alone. */
     val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (sticker != null) "（${Sticker.words(sticker)}）" else if (call != null) "（${call.name}）" else body
+
+    /** [of] said it. [seq]: its place here, if this device has it. */
+    @Serializable data class Reply(val to: String, val of: String, val seq: Long? = null, val kind: String, val body: String) {
+        val words: String get() = when (kind) {
+            "" -> body
+            "photo" -> "写真"
+            Sticker.KIND -> Sticker.words(body)
+            "poll" -> "投票：$body"
+            "plan" -> "予定：$body"
+            "unsent" -> "取り消されたメッセージ"
+            else -> "この端末にないメッセージ"
+        }
+    }
+    @Serializable data class Reaction(val emoji: String, val who: List<String>)
+
+    /** The same for a reply that is still being written. */
+    fun quoted(): Reply = Reply(clientId, senderId, seq, if (photo != null) "photo" else if (sticker != null) Sticker.KIND else "", sticker ?: body)
+    /** A poll or a plan is cancelled instead. */
+    val canBeUnsent: Boolean get() = isText || photo != null || sticker != null
 
     @Serializable data class Answer(
         /** The request it belongs to. */
@@ -178,11 +200,22 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 
 /** A message this device has not finished sending. [held]: waits for me to decide, not for the network. */
 @Serializable data class Outgoing(val id: String, val roomId: String, val body: String, val createdAt: Long, val held: Boolean = false,
-                                    /** Empty for a text, or `sticker`. */ val kind: String = "") {
+                                    /** Empty for a text, or `sticker` or `reply`. */ val kind: String = "") {
     val sticker: String? get() = if (kind == Sticker.KIND) Sticker.id(body) else null
+    val reply: NewReply? get() = if (kind == NewReply.KIND) maybe { plain.decodeFromString<NewReply>(body) } else null
+    /** What it says, in words alone. */
+    val words: String get() = reply?.text ?: sticker?.let { Sticker.words(it) } ?: body
     /** "On my way" must not arrive hours later. After an hour I decide again. */
     val isOld: Boolean get() = now() - createdAt > 3_600_000
 }
+
+/** As it is sent: what it is about is only named, by its id and who said it. */
+@Serializable data class NewReply(val to: String, val of: String, val text: String) {
+    companion object { const val KIND = "reply" }
+}
+
+/** A text found in a chat. [body] is the part of it where the words stand. */
+@Serializable data class Hit(val roomId: String, val seq: Long, val senderId: String, val createdAt: Long, val body: String)
 
 @Serializable class LiveEvent(val type: String, val roomId: String? = null, val userId: String? = null, val seq: Long? = null, val call: String? = null, val bytes: String? = null)
 
