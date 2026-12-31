@@ -457,6 +457,8 @@ struct ChatView: View {
                         .disabled(trimmed.isEmpty)
                 }
             }
+            // A blue bubble behind the glass would swallow the words.
+            .background(.background.opacity(0.75), in: .rect(cornerRadius: 21))
             .modifier(Floating(shape: .rect(cornerRadius: 21)))
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -468,7 +470,8 @@ struct ChatView: View {
             Button { show(message.seq) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "arrowshape.turn.up.left").foregroundStyle(theme.accent).accessibilityHidden(true)
-                    QuoteWords(reply: message.quoted, title: message.senderId == me ? "自分に返信" : "\(store.user(message.senderId).name)さんに返信", mark: theme.accent)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    QuoteWords(reply: message.quoted, title: message.senderId == me ? "自分に返信" : "\(store.user(message.senderId).name)さんに返信", mark: theme.accent, titleLines: 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     QuotePicture(reply: message.quoted, roomId: room.id)
                 }
@@ -476,7 +479,9 @@ struct ChatView: View {
             }
             .buttonStyle(.plain).accessibilityHint("元のメッセージを見る")
             Button("返信をやめる", systemImage: "xmark") { store.replying[room.id] = nil }
-                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
+                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 44, height: 44).contentShape(.rect)
         }
         .padding(.leading, 16).padding(.vertical, 6)
     }
@@ -568,10 +573,11 @@ private struct Quote: View {
 
 private struct QuoteWords: View {
     let reply: Message.Reply, title: String, mark: Color
+    var titleLines = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.caption.bold()).foregroundStyle(mark).lineLimit(1)
+            Text(title).font(.caption.bold()).foregroundStyle(mark).lineLimit(titleLines)
             Text(reply.words).font(.footnote).lineLimit(2).opacity(0.8)
         }
         .fixedSize(horizontal: false, vertical: true)
