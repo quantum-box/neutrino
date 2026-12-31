@@ -176,8 +176,12 @@ impl Server {
         let push = way().map_err(wrong)?;
         let state = State::on(Conn::new(self.object.storage()), ai, sms, signers, Push::new(push)).await.map_err(|e| wrong(e.into()))?.with_files(files());
         STORAGE.set(Some(Rc::new(self.object.storage())));
-        // The first look is soon. Each one arranges the next. So is one that finishes what the server was drawing when it stopped.
-        if self.object.storage().get_alarm().await?.is_none() || painter::is_waiting(&state).await {
+        // The first look is soon. Each one arranges the next.
+        if self.object.storage().get_alarm().await?.is_none() {
+            self.object.storage().set_alarm(Duration::from_secs(1)).await?;
+        }
+        // It was drawing when it stopped.
+        if painter::is_waiting(&state).await {
             wake().await;
         }
         Ok(state)
