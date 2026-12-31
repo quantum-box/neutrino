@@ -90,4 +90,20 @@ class NoticeTest {
         assertNull(Note.open(seal("""{"kind":"other","room":"a-b","n":5}"""), key))
         assertNull(Note.open("", key))
     }
+
+    @Test fun repliesOnlyNameWhatTheyAreAbout() {
+        val waiting = Outgoing("o", "a-b", plain.encodeToString(NewReply("c", "haru", "7時")), now, kind = NewReply.KIND)
+        // As vault/src/replies.rs wants it.
+        assertEquals("""{"to":"c","of":"haru","text":"7時"}""", waiting.body)
+        assertEquals("7時", waiting.words)
+        assertEquals("スタンプ：ありがとう", Outgoing("o", "a-b", "{\"id\":\"thanks\"}", now, kind = Sticker.KIND).words)
+        assertEquals("駅に着いたよ", said(5).quoted().words)
+        val message = snake.decodeFromString<Message>("""{"seq":6,"room_id":"a-b","sender_id":"haru","client_id":"d","body":"うん","created_at":1,"kind":"","card":null,
+            "reply":{"to":"c","of":"me","seq":null,"kind":"unknown","body":""},"reactions":[{"emoji":"👍","who":["me","haru"]}]}""")
+        assertEquals("この端末にないメッセージ", message.reply?.words)
+        assertEquals(listOf("me", "haru"), message.reactions.single().who)
+    }
+
+    @Test fun whatWasTakenBackSaysNothing() =
+        assertEquals(Glance.Answer.Nothing, Glance.words(note("a-b", 5), said(5, body = "").copy(kind = "unsent"), null, home, now))
 }
