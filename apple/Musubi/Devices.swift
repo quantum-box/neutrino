@@ -661,6 +661,7 @@ struct LoginsView: View {
     @Environment(Store.self) private var store
     @State private var changing = false
     @State private var typing = false
+    @State private var hasPhone = true
     @State private var problem: String?
 
     var body: some View {
@@ -668,8 +669,10 @@ struct LoginsView: View {
             Section {
                 LabeledContent("電話番号", value: store.keys?.phone ?? "なし")
                 if store.keys?.apple == true { LabeledContent("Apple Account", value: "使えます") }
+                if store.keys?.google == true { LabeledContent("Google アカウント", value: "Android で使えます") }
             } footer: { Text("新しい端末でログインするときの本人確認に使います。") }
-            Section {
+            // Without SMS, nobody could finish what this begins.
+            if !hasPhone { Section { Text("電話番号でのログインは、まだ使えません。").foregroundStyle(.secondary) } } else { Section {
                 if changing {
                     Proof(phoneOnly: true) { try await store.add(login: $0); changing = false }
                 } else {
@@ -678,12 +681,13 @@ struct LoginsView: View {
                 Problem(text: problem)
             } header: { Text(store.keys?.phone == nil ? "番号を登録" : "番号を変える") } footer: {
                 Text("盗まれた端末から変えられないように、復元コードも使います。")
-            }
+            } }
         }
         .formStyle(.grouped)
         .navigationTitle("ログイン方法")
         .inlineTitle()
         .task { _ = try? await store.loadKeys() }
+        .task { if let known: SignInMethods = try? await API.call("GET", "/v1/methods", token: nil) { hasPhone = known.phone } }
         .sheet(isPresented: $typing) {
             TypeCodeView(title: "復元コード") { try await store.keep(code: $0); changing = true }.modifier(IntruderWarning())
         }

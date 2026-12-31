@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -83,6 +84,9 @@ import kotlinx.coroutines.launch
     }) {
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = !work.busy, label = { Text("グループの名前") }, singleLine = true)
         Part("メンバー") { FriendPicker(friends, picked, !work.busy) { picked = it } }
+        // A grey button alone does not say what it waits for.
+        val missing = listOfNotNull("グループの名前".takeIf { title.isBlank() }, "メンバー".takeIf { members.isEmpty() })
+        if (missing.isNotEmpty()) Text("${missing.joinToString("と")}を${if (title.isBlank()) "決める" else "選ぶ"}と、作成できます。", color = LocalColors.current.quiet, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -121,7 +125,7 @@ private enum class InfoPart { AddMembers, Report }
     val name = title.trim()
     fun home() { if (nav.top == Screen.ChatInfo(room.id)) nav.home() }
 
-    FormPage("メンバー", nav::back) {
+    FormPage("グループ", nav::back) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             OutlinedTextField(title, { title = it }, Modifier.weight(1f), enabled = usable, label = { Text("グループの名前") }, singleLine = true)
             if (name.isNotEmpty() && name != room.title) TextButton({ work.run { store.rename(room, name) } }, enabled = usable) { Text("変更") }
@@ -132,7 +136,7 @@ private enum class InfoPart { AddMembers, Report }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     MemberRow(user, Modifier.weight(1f).then(if (isPlain) Modifier else Modifier.clickable { show(user) }))
                     // Someone in doubt can still be taken out.
-                    if (!isPlain) MemberMenu(usable || !work.busy && (stop as? Store.Stop.Person)?.user == user) { removing = user }
+                    if (!isPlain) MemberMenu(user.name, usable || !work.busy && (stop as? Store.Stop.Person)?.user == user) { removing = user }
                 }
             }
             ActionRow("友だちを追加", Icons.Outlined.PersonAdd, usable) { open(InfoPart.AddMembers) }
@@ -158,10 +162,10 @@ private enum class InfoPart { AddMembers, Report }
     }
 }
 
-@Composable private fun MemberMenu(enabled: Boolean, onRemove: () -> Unit) {
+@Composable private fun MemberMenu(name: String, enabled: Boolean, onRemove: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton({ open = true }, enabled = enabled) { Icon(Icons.Default.MoreVert, "その他") }
+        IconButton({ open = true }, enabled = enabled) { Icon(Icons.Default.MoreVert, "${name}さんのその他の操作") }
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem({ Text("グループから外す", color = MaterialTheme.colorScheme.error) }, { open = false; onRemove() })
         }
@@ -197,17 +201,22 @@ private enum class InfoPart { AddMembers, Report }
     val me = store.me?.id ?: ""
     val work = rememberLasting()
     var deleting by remember { mutableStateOf(false) }
+    var parting by remember { mutableStateOf(false) }
     val other = room.members.firstOrNull { it.id != me }
     FormPage(room.name(me), onBack) {
         if (other != null) Person(other)
         if (!room.isSecretary) Column {
             MuteRow(room)
-            if (other?.isBot != true) ActionRow("通報", Icons.Outlined.Feedback, onClick = onReport)
+            if (other?.isBot != true) {
+                ActionRow("通報", Icons.Outlined.Feedback, onClick = onReport)
+                if (store.friends.any { it.id == other?.id }) ActionRow("友だちから外す", Icons.Outlined.PersonRemove, !work.busy, isDangerous = true) { parting = true }
+            }
             else if (other in store.bots) ActionRow("このボットを削除", Icons.Outlined.Delete, !work.busy, isDangerous = true) { deleting = true }
         }
     }
     if (deleting && other != null) Confirm("${other.name}を削除しますか？", "ボットは止まり、元には戻せません。これまでの会話は残ります。", "削除", true, onNo = { deleting = false }) { work.run { store.remove(other) } }
-    ErrorDialog(work.error, "削除できませんでした") { work.error = null }
+    if (parting && other != null) Confirm("${other.name}さんを友だちから外しますか？", "お互いにメッセージを送れなくなります。これまでの会話は残ります。", "外す", true, onNo = { parting = false }) { work.run { store.remove(other) } }
+    ErrorDialog(work.error) { work.error = null }
 }
 
 @Composable private fun Person(user: User) {
@@ -233,7 +242,7 @@ private enum class InfoPart { AddMembers, Report }
         problem = null
         if (found == null) try { found = store.lookUp(Found.Source.Id(user.handle)) } catch (e: CancellationException) { throw e } catch (e: Exception) { problem = e as? ApiError ?: ApiError(0, e.message ?: "") }
     }
-    FormPage("友だちを追加", onBack) {
+    FormPage(if (user in store.friends) "友だち" else "友だちを追加", onBack) {
         val person = found
         val trouble = problem
         if (person == null) {
@@ -286,7 +295,10 @@ private enum class InfoPart { AddMembers, Report }
 }
 
 @Composable private fun FriendPicker(friends: List<User>, picked: Set<String>, enabled: Boolean, onChange: (Set<String>) -> Unit) {
-    for (friend in friends) CheckRow(friend.id in picked, enabled, { onChange(if (it) picked + friend.id else picked - friend.id) }) { Text(friend.name) }
+    for (friend in friends) CheckRow(friend.id in picked, enabled, { onChange(if (it) picked + friend.id else picked - friend.id) }) {
+        Avatar(friend.name, size = 36.dp)
+        Text(friend.name)
+    }
 }
 
 /** Shows us what someone wrote. Only the messages that are ticked leave this device. */

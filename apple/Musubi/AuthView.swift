@@ -148,20 +148,35 @@ struct Proof: View {
                     again = false
                     if (try? await Task.sleep(for: .seconds(30))) != nil { again = true }
                 }
+            } else if methods == nil, !phoneOnly {
+                if let problem {
+                    Problem(text: problem)
+                    BigButton(title: "もう一度つなぐ") { Task { await ask() } }
+                } else {
+                    ProgressView("サーバーにつないでいます…").frame(maxWidth: .infinity, minHeight: 50)
+                }
             } else {
-                TextField("携帯電話の番号", text: $phone)
-                    .textContentType(.telephoneNumber).numbers()
-                    .focused($focus, equals: .phone).modifier(FieldStyle())
-                    .onSubmit(send)
+                // Without SMS, nobody could finish what this begins.
+                let hasPhone = phoneOnly || methods?.phone == true
+                if hasPhone {
+                    TextField("携帯電話の番号", text: $phone)
+                        .textContentType(.telephoneNumber).numbers()
+                        .focused($focus, equals: .phone).modifier(FieldStyle())
+                        .onSubmit(send)
+                }
                 Problem(text: problem)
-                BigButton(title: "確認コードを受け取る", busy: busy, disabled: phone.isEmpty, action: send)
+                if hasPhone { BigButton(title: "確認コードを受け取る", busy: busy, disabled: phone.isEmpty, action: send) }
                 if methods?.apple == true, !phoneOnly { apple }
+                if !hasPhone, methods?.apple != true { Text("このサーバーでは、まだこの端末からログインできません。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
-        .task {
-            methods = try? await API.call("GET", "/v1/methods", token: nil)
-            if methods?.apple == true { await newNonce() }
-        }
+        .task { if !phoneOnly { await ask() } }
+    }
+
+    private func ask() async {
+        problem = nil
+        do { methods = try await API.call("GET", "/v1/methods", token: nil) } catch is CancellationError {} catch { problem = error.localizedDescription }
+        if methods?.apple == true { await newNonce() }
     }
 
     private var apple: some View {
@@ -227,21 +242,31 @@ private struct NewAccount: View {
     private enum Field { case name, handle }
 
     var body: some View {
-        Heading(title: "はじめまして", text: "トークに出る名前と、友だちがあなたを探すための ID を決めてください。")
+        Heading(title: "はじめまして", text: "トークに出る名前と、友だちがあなたを探すための ID を決めてください。どちらも、あとから変えられません。")
         VStack(spacing: 12) {
             TextField("名前", text: $name).autocorrectionDisabled()
                 .focused($focus, equals: .name).submitLabel(.next).onSubmit { focus = .handle }.modifier(FieldStyle())
-            TextField("ID（英小文字・数字・_）", text: $handle)
+            if isLong { note("30文字までにしてください。", isWrong: true) }
+            TextField("ID", text: $handle, prompt: Text("ID（例: hanako_24）"))
+                .onChange(of: handle) { handle = Handle.typed(handle) }
                 .focused($focus, equals: .handle).submitLabel(.done)
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never).keyboardType(.asciiCapable)
                 #endif
                 .modifier(FieldStyle())
+            note(Handle.problem(handle) ?? Handle.rule, isWrong: Handle.problem(handle) != nil)
         }
         Problem(text: problem)
-        Going(title: "はじめる", busy: busy, disabled: name.isEmpty || handle.isEmpty, account: ticket.account, handle: nil, problem: $problem, go: go)
+        Going(title: "はじめる", busy: busy, disabled: name.isBlank || isLong || !Handle.isRight(handle), account: ticket.account, handle: nil, problem: $problem, go: go)
         Button("最初に戻る", action: back).buttonStyle(.plain).foregroundStyle(.tint).frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    private var isLong: Bool { name.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 30 }
+
+    private func note(_ text: String, isWrong: Bool) -> some View {
+        Text(text).font(.footnote).foregroundStyle(isWrong ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func go() {

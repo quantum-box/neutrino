@@ -161,7 +161,7 @@ import kotlinx.coroutines.launch
     }
 }
 
-private val String.points: Int get() = codePointCount(0, length)
+internal val String.points: Int get() = codePointCount(0, length)
 private fun isTitle(text: String) = text.isNotBlank() && text.points <= 500
 
 @Composable fun PollDialog(room: Room, onClose: () -> Unit, title: String = "") {

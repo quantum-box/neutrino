@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -117,14 +118,18 @@ val LocalColors = compositionLocalOf<Colors> { error("no colours") }
         if (isGroup) Icon(Icons.Default.Group, null, Modifier.size(size / 2), Color.White)
         // Not larger with the text size, which would not fit.
         else Text(name?.let { it.substring(0, it.offsetByCodePoints(0, minOf(1, it.codePointCount(0, it.length)))) } ?: "", color = Color.White,
-            fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.42f).toSp() })
+            fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.42f).toSp() },
+            lineHeight = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.5f).toSp() })
     }
 
 /** A full screen with a title and a way back. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, bottom: @Composable () -> Unit = {}, content: @Composable (PaddingValues) -> Unit) =
     Scaffold(Modifier.imePadding(), topBar = {
-        TopAppBar({ Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, actions = actions,
+        TopAppBar({ 
+            // Smaller rather than cut off, where the text size is large.
+            Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(12.sp, 22.sp))
+         }, actions = actions,
             navigationIcon = { if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") } })
     }, bottomBar = bottom, content = content)
 

@@ -228,6 +228,17 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 
 @Serializable class LiveEvent(val type: String, val roomId: String? = null, val userId: String? = null, val seq: Long? = null, val call: String? = null, val bytes: String? = null)
 
+/** What the server takes as an ID, told while it is typed. */
+object Handle {
+    const val RULE = "3〜20文字の英小文字、数字、_ です。"
+    /** Capitals and full-width letters are what a keyboard makes of the right ones. */
+    fun typed(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase(Locale.ROOT).filterNot { it.isWhitespace() }
+    private fun fits(c: Char) = c in 'a'..'z' || c in '0'..'9' || c == '_'
+    fun isRight(id: String): Boolean = id.length in 3..20 && id.all(::fits)
+    /** Nothing while it is only too short: there is more to come. */
+    fun problem(id: String): String? = if (!id.all(::fits)) "使えない文字があります。英小文字、数字、_ だけにしてください。" else if (id.length > 20) "20文字までにしてください。" else null
+}
+
 fun now(): Long = System.currentTimeMillis()
 
 // Dates, as people here write them.

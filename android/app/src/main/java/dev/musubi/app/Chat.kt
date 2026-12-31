@@ -9,7 +9,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -142,6 +157,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -320,11 +336,13 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
             if (message.card != null) CardView(message.card, room) { open(ChatDialog.Change(message.card)) }
             else if (message.answer != null) AnswerView(message, room)
             else if (message.call != null) CallBubble(message, message.call, room, mine)
-            else WithMenu(message, room, mine, canPost, open) { onMenu ->
-                if (message.photo != null) PhotoBubble(message, message.photo, mine, onMenu, view)
-                else if (message.drawn != null) DrawnBubble(message, message.drawn, mine, onMenu)
-                else if (message.sticker != null) StickerBubble(message, message.sticker, mine, onMenu)
-                else Said(message, mine, onMenu, show)
+            else Answerable(canPost, mine, { store.reply(message) }) {
+                WithMenu(message, room, mine, canPost, open) { onMenu ->
+                    if (message.photo != null) PhotoBubble(message, message.photo, mine, onMenu, view)
+                    else if (message.drawn != null) DrawnBubble(message, message.drawn, mine, onMenu)
+                    else if (message.sticker != null) StickerBubble(message, message.sticker, mine, onMenu)
+                    else Said(message, mine, onMenu, show)
+                }
             }
             if (message.reactions.isNotEmpty()) Reactions(message)
             // It failed, or the app was closed, or this was written on another device.
@@ -336,26 +354,75 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
     }
 }
 
-/** [quote] stands above the text, in the same bubble. */
-@Composable private fun Bubble(text: AnnotatedString, mine: Boolean, modifier: Modifier = Modifier, quote: (@Composable () -> Unit)? = null) {
-    val colors = LocalColors.current
-    Column(Modifier.widthIn(max = 480.dp).clip(RoundedCornerShape(18.dp)).background(if (mine) colors.bubble else colors.received).then(modifier).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(6.dp)) {
-        quote?.invoke()
-        Text(text, color = if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface)
+/** Pulled to the left, it is answered. The other way is how one goes back. */
+@Composable private fun Answerable(canPost: Boolean, mine: Boolean, answer: () -> Unit, content: @Composable () -> Unit) {
+    val touch = LocalHapticFeedback.current
+    val enough = with(LocalDensity.current) { 56.dp.toPx() }
+    var pulled by remember { mutableFloatStateOf(0f) }
+    val pull = rememberDraggableState { by ->
+        val before = pulled
+        pulled = (pulled + by).coerceIn(-enough * 1.25f, 0f)
+        if (before > -enough && pulled <= -enough) touch.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    // As wide as the chat, so that a short message is as easy to catch as a long one.
+    Box(Modifier.fillMaxWidth().draggable(pull, Orientation.Horizontal, canPost, onDragStopped = {
+        if (pulled <= -enough) answer()
+        animate(pulled, 0f) { now, _ -> pulled = now }
+    }), if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        if (pulled < 0) Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+            val part = (-pulled / enough).coerceIn(0f, 1f)
+            alpha = part; scaleX = 0.6f + 0.4f * part; scaleY = scaleX
+        }.size(36.dp).background(if (pulled <= -enough) LocalColors.current.fill else LocalColors.current.received, CircleShape), Alignment.Center) {
+            Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), if (pulled <= -enough) Color.White else LocalColors.current.quiet)
+        }
+        Box(Modifier.offset { IntOffset(pulled.roundToInt(), 0) }) { content() }
     }
 }
 
-/** Who said what is answered, and the beginning of it. */
-@Composable private fun Quote(reply: Message.Reply, color: Color, modifier: Modifier = Modifier) {
-    val store = LocalStore.current
-    Row(modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(color.copy(alpha = 0.5f), CircleShape))
-        Column {
-            Text(if (reply.of == store.me?.id) "自分" else store.user(reply.of).name, color = color, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(reply.words, color = color.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
+/** [quote] stands above the text, in the same bubble. */
+@Composable private fun Bubble(text: AnnotatedString, mine: Boolean, modifier: Modifier = Modifier, quote: (@Composable () -> Unit)? = null) {
+    val colors = LocalColors.current
+    Column(Modifier.widthIn(max = 480.dp).clip(RoundedCornerShape(18.dp)).background(if (mine) colors.bubble else colors.received).then(modifier)
+        .then(if (quote != null) Modifier.width(IntrinsicSize.Max).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp) else Modifier.padding(horizontal = 14.dp, vertical = 8.dp)), Arrangement.spacedBy(6.dp)) {
+        quote?.invoke()
+        Text(text, if (quote != null) Modifier.padding(horizontal = 8.dp) else Modifier, color = if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface)
     }
 }
+
+/** Who said what is answered, and the beginning of it, set apart from the answer. */
+@Composable private fun Quote(reply: Message.Reply, roomId: String, mine: Boolean, modifier: Modifier = Modifier) {
+    val colors = LocalColors.current
+    val text = if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface
+    val mark = if (mine) colors.bubbleText else colors.accent
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(12.dp)).background(if (mine) text.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)).then(modifier), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(mark))
+        QuoteWords(reply, LocalStore.current.called(reply.of), mark, text, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp))
+        QuotePicture(reply, roomId, Modifier.padding(end = 6.dp, top = 6.dp, bottom = 6.dp))
+    }
+}
+
+@Composable private fun QuoteWords(reply: Message.Reply, title: String, mark: Color, text: Color, modifier: Modifier) = Column(modifier) {
+    Text(title, color = mark, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(reply.words, color = text.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+/** The photo or sticker that is answered, if this device has it. The words beside it say what it is. */
+@Composable private fun QuotePicture(reply: Message.Reply, roomId: String, modifier: Modifier) {
+    val store = LocalStore.current
+    val shape = modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+    if (reply.kind == Sticker.KIND) Sticker.known(reply.body)?.let { Image(painterResource(it.picture), null, shape) }
+    if (reply.kind != "photo" && (reply.kind != Sticker.KIND || reply.body != Sticker.OWN)) return
+    val about = store.messages[roomId]?.firstOrNull { it.clientId == reply.to && it.senderId == reply.of }
+    val drawn = about?.drawn?.picture
+    val photo = drawn ?: about?.photo ?: return
+    var image: ImageBitmap? by remember(photo.file) { mutableStateOf(null) }
+    LaunchedEffect(photo.file, store.online) {
+        if (image == null) try { image = (if (drawn != null) Photos.sticker(photo, roomId, store.token) else Photos.image(photo, roomId, store.token, 200)).asImageBitmap() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
+    image?.let { Image(it, null, shape, contentScale = if (drawn != null) ContentScale.Fit else ContentScale.Crop) }
+}
+
+private fun Store.called(id: String) = if (id == me?.id) "自分" else user(id).name
 
 /** What somebody wrote. */
 @Composable private fun Said(message: Message, mine: Boolean, onMenu: () -> Unit, show: (Long) -> Unit) {
@@ -368,12 +435,12 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
         linked(message.body, SpanStyle(link, textDecoration = if (mine) TextDecoration.Underline else TextDecoration.None)) { url -> maybe { browser.openUri(url) } }
     }
     val reply = message.reply
-    val about = reply?.let { "、${if (it.of == store.me?.id) "自分" else store.user(it.of).name}の「${it.words}」への返信" } ?: ""
+    val about = reply?.let { "、${store.called(it.of)}の「${it.words}」への返信" } ?: ""
     Bubble(text, mine, Modifier.semantics(mergeDescendants = true) {
         contentDescription = "${if (mine) "自分" else store.user(message.senderId).name}$about、${message.body}"
         stateDescription = message.createdAt.clock
         onLongClick("メニューを開く") { onMenu(); true }
-    }, reply?.let { { Quote(it, if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface, it.seq?.let { seq -> Modifier.clickable(onClickLabel = "元のメッセージを見る") { show(seq) } } ?: Modifier) } })
+    }, reply?.let { { Quote(it, message.roomId, mine, it.seq?.let { seq -> Modifier.clickable(onClickLabel = "元のメッセージを見る") { show(seq) } } ?: Modifier) } })
 }
 
 /** The ones on offer. Others show too, if a newer app sends them. */
@@ -519,7 +586,7 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
             val about = item.reply
             // From what is on screen: it will be looked up again once it is out.
             val quoted = about?.let { r -> store.messages[item.roomId]?.firstOrNull { it.clientId == r.to && it.senderId == r.of }?.quoted() ?: Message.Reply(r.to, r.of, null, "unknown", "") }
-            Bubble(AnnotatedString(item.words), true, quote = quoted?.let { { Quote(it, LocalColors.current.bubbleText) } })
+            Bubble(AnnotatedString(item.words), true, quote = quoted?.let { { Quote(it, item.roomId, true) } })
         } }
         val error = MaterialTheme.colorScheme.error
         if (item.held) Box {
@@ -556,10 +623,6 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     val replying = store.replying[room.id]
     val before = remember { arrayOf(replying?.id) }
     LaunchedEffect(replying?.id) { if (replying != null && replying.id != before[0]) focus.requestFocus(); before[0] = replying?.id }
-    if (replying != null) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Quote(replying.quoted(), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f).semantics(mergeDescendants = true) { stateDescription = "返信を書いています" })
-        IconButton({ store.stopReplying(room.id) }) { Icon(Icons.Default.Close, "返信をやめる") }
-    }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.Bottom) {
         if (open != null) Box(Modifier.padding(bottom = 4.dp)) {
             IconButton({ menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.Add, "追加") }
@@ -574,21 +637,39 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
                 choice("会話の要約", Icons.AutoMirrored.Outlined.Notes, ChatDialog.Assist(Store.Assist.Summary))
             }
         }
-        TextField(if (field.text == text) field else TextFieldValue(text, TextRange(text.length)), {
-            // What is kept now: two changes may come before the first is on screen.
-            val isNew = it.text != store.drafts[room.id].orEmpty()
-            field = it
-            if (isNew) store.draft(it.text, room.id)
-            if (isNew && it.text.isNotBlank() && tellsTyping) store.sayTyping(room.id)
-        }, Modifier.weight(1f).focusRequester(focus), placeholder = { Text(placeholder) }, maxLines = 6,
-            trailingIcon = if (open == null) null else ({ IconButton({ stickers = true }) { Icon(Icons.Outlined.EmojiEmotions, "スタンプ") } }), shape = RoundedCornerShape(28.dp),
-            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
-            colors = TextFieldDefaults.colors(focusedContainerColor = colors.received, unfocusedContainerColor = colors.received,
-                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+        // One shape: what is answered belongs to what is being written.
+        Column(Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).background(colors.received)) {
+            if (replying != null) Answering(replying)
+            TextField(if (field.text == text) field else TextFieldValue(text, TextRange(text.length)), {
+                // What is kept now: two changes may come before the first is on screen.
+                val isNew = it.text != store.drafts[room.id].orEmpty()
+                field = it
+                if (isNew) store.draft(it.text, room.id)
+                if (isNew && it.text.isNotBlank() && tellsTyping) store.sayTyping(room.id)
+            }, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text(placeholder) }, maxLines = 6,
+                trailingIcon = if (open == null) null else ({ IconButton({ stickers = true }) { Icon(Icons.Outlined.EmojiEmotions, "スタンプ") } }), shape = RectangleShape,
+                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+        }
         // What is there now: a second tap may come before the field is seen to be empty.
         FilledIconButton({ store.drafts[room.id].orEmpty().trim().let { if (it.isNotEmpty()) store.say(it, room.id) } }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = text.isNotBlank(),
             colors = IconButtonDefaults.filledIconButtonColors(colors.fill, Color.White)) { Icon(Icons.AutoMirrored.Filled.Send, "送信") }
     }
+}
+
+/** What the text will answer. A tap goes there. */
+@Composable private fun Answering(message: Message) {
+    val store = LocalStore.current
+    val colors = LocalColors.current
+    val reply = message.quoted()
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "元のメッセージを見る") { store.jump = Store.Jump(message.roomId, message.seq) }.padding(start = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), colors.accent)
+        QuoteWords(reply, if (reply.of == store.me?.id) "自分に返信" else "${store.user(reply.of).name}さんに返信", colors.accent, MaterialTheme.colorScheme.onSurface, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp))
+        QuotePicture(reply, message.roomId, Modifier)
+        IconButton({ store.stopReplying(message.roomId) }) { Icon(Icons.Default.Close, "返信をやめる", tint = colors.quiet) }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
 }
 
 /** Says why a page has nothing to show. */
