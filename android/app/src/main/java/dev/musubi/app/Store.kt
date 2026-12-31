@@ -3,6 +3,7 @@ package dev.musubi.app
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.time.LocalDate
@@ -74,6 +75,9 @@ class Store {
     var typing: Map<String, Typing> by mutableStateOf(emptyMap())
         private set
     var online by mutableStateOf(true)
+        private set
+    /** Since when there has been no connection, if there is none now. */
+    var brokenAt by mutableLongStateOf(now())
         private set
     var error: String? by mutableStateOf(null)
     /** The invite link that opened the app, kept through sign-up until it is shown. */
@@ -987,6 +991,7 @@ class Store {
         var wait = 1L
         // Nothing goes out before this has looked at what has arrived.
         online = false
+        brokenAt = now()
         if (synced && talk?.isStopped == false) maybe { reload() }
         while (true) {
             coroutineContext.ensureActive()
@@ -1026,7 +1031,10 @@ class Store {
                 }
             }
             // Another run may have taken over already.
-            if (socket === live) online = false
+            if (socket === live) {
+                if (online) brokenAt = now()
+                online = false
+            }
             coroutineContext.ensureActive()
             if (this.token == null) break
             delay(wait * 1000)
@@ -1836,7 +1844,16 @@ class Store {
 
     fun send(picture: Picture, room: String) { photos = photos + SendingPhoto(room, picture); sendPhotos() }
     fun retry(item: SendingPhoto) { change(item.id) { it.copy(held = false) }; sendPhotos() }
-    fun discard(item: SendingPhoto) { photos = photos.filter { it.id != item.id } }
+    fun discard(item: SendingPhoto) {
+        val last = photos.firstOrNull { it.id == item.id } ?: return
+        photos = photos.filter { it.id != item.id }
+        scope.launch { takeBack(last) }
+    }
+    /** Nobody will ever ask for its file. Once its message was tried, that may have arrived after all, and then it is needed. */
+    private suspend fun takeBack(item: SendingPhoto) {
+        val sealed = item.sealed ?: return
+        if (item.tries.isEmpty()) maybe { Api.call<Empty>("DELETE", "/v1/mls/rooms/${item.roomId}/files/${sealed.photo.file}", token) }
+    }
     private fun change(id: String, work: (SendingPhoto) -> SendingPhoto) { photos = photos.map { if (it.id == id) work(it) else it } }
 
     /** One after another, in the order they were chosen. */
@@ -1868,7 +1885,7 @@ class Store {
             change(item.id) { it.copy(isAtServer = true) }
         }
         // Taken back, or signed out, in the meantime.
-        if (photos.none { it.id == item.id }) return
+        if (photos.none { it.id == item.id }) return takeBack(item.copy(sealed = sealed))
         val tries = item.tries + UUID.randomUUID().toString()
         change(item.id) { it.copy(tries = tries) }
         withContext(Dispatchers.IO) { Photos.keep(sealed.data, sealed.photo.file) }

@@ -298,6 +298,22 @@ struct Ticket: Codable, Hashable, Sendable {
     var isPhone: Bool { byApple != true }
 }
 
+/// What the server takes as an ID, told while it is typed.
+enum Handle {
+    static let rule = "3〜20文字の英小文字、数字、_ です。"
+    /// Capitals and full-width letters are what a keyboard makes of the right ones.
+    static func typed(_ text: String) -> String {
+        String(text.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    }
+    private static func fits(_ c: Unicode.Scalar) -> Bool { ("a"..."z").contains(c) || ("0"..."9").contains(c) || c == "_" }
+    static func isRight(_ id: String) -> Bool { (3...20).contains(id.unicodeScalars.count) && id.unicodeScalars.allSatisfy(fits) }
+    /// Nothing while it is only too short: there is more to come.
+    static func problem(_ id: String) -> String? {
+        if !id.unicodeScalars.allSatisfy(fits) { return "使えない文字があります。英小文字、数字、_ だけにしてください。" }
+        return id.unicodeScalars.count > 20 ? "20文字までにしてください。" : nil
+    }
+}
+
 struct SignInMethods: Codable, Sendable { let phone: Bool, apple: Bool }
 
 /// Everything about my devices.
@@ -333,6 +349,7 @@ struct MyKeys: Codable, Hashable, Sendable {
     let restart: Restart?
     let phone: String?
     let apple: Bool
+    var google: Bool?
 }
 
 /// The account that a recovery code belongs to.
