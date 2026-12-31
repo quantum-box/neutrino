@@ -40,8 +40,24 @@ class NoticeTest {
         assertEquals("投票: 夕飯", (Glance.words(note("a-b", 5), poll, null, home, now) as Glance.Answer.Words).body)
         val photo = said(5).copy(kind = "photo", body = "", photo = Photo("f", "k", "h", 4, 3))
         assertEquals("写真", (Glance.words(note("a-b", 5), photo, null, home, now) as Glance.Answer.Words).body)
+        val sticker = said(5).copy(kind = "sticker", body = "", sticker = "thanks")
+        assertEquals("スタンプ：ありがとう", (Glance.words(note("a-b", 5), sticker, null, home, now) as Glance.Answer.Words).body)
+        assertEquals("（スタンプ：ありがとう）", sticker.words)
+        // From a newer app that has more of them.
+        assertEquals("スタンプ", (Glance.words(note("a-b", 5), sticker.copy(sticker = "dance"), null, home, now) as Glance.Answer.Words).body)
         val late = Glance.words(note("a-b", 5), said(5, at = now - 2 * 3_600_000), null, home, now) as Glance.Answer.Words
         assert(late.body.startsWith("（") && late.body.endsWith("）駅に着いたよ"))
+    }
+
+    @Test fun stickersSayWhichOneTheyAre() {
+        assertEquals(Sticker.all.size, Sticker.all.map { it.id }.toSet().size)
+        // As vault/src/stickers.rs wants it.
+        for (sticker in Sticker.all) {
+            assert(Regex("[a-z0-9_]{1,32}").matches(sticker.id))
+            assertEquals("{\"id\":\"${sticker.id}\"}", sticker.body)
+            assertEquals(sticker.id, Outgoing("o", "a-b", sticker.body, now, kind = Sticker.KIND).sticker)
+        }
+        assertNull(Outgoing("o", "a-b", "{\"id\":\"thanks\"}", now).sticker)
     }
 
     @Test fun aLaterAnswerTakesThePlaceOfTheFixedText() {

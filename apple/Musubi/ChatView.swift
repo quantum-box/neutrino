@@ -19,7 +19,7 @@ struct ChatView: View {
     @FocusState private var focused: Bool
 
     enum Sheet: Hashable, Identifiable {
-        case members, report, poll(String), plan(String), change(Card), assist(AssistSheet.What)
+        case members, report, stickers, poll(String), plan(String), change(Card), assist(AssistSheet.What)
         var id: Self { self }
     }
 
@@ -142,6 +142,7 @@ struct ChatView: View {
                 switch sheet {
                 case .members: MembersView(room: store.room(room.id) ?? room, open: open)
                 case .report: ReportView(room: room)
+                case .stickers: StickerPicker { store.send($0, to: room.id) }
                 case .assist(let what): AssistSheet(what: what, room: room) { text.wrappedValue += (trimmed.isEmpty ? "" : "\n") + $0 }
                 case .poll(let title): PollSheet(room: room.id, title: title)
                 case .plan(let title): PlanSheet(room: room.id, card: nil, title: title)
@@ -231,6 +232,8 @@ struct ChatView: View {
             AnswerView(answer: answer, request: request(of: message, answer), isSettled: messages.contains { $0.answer?.to == answer.to && $0.answer?.wantsChat == false }, open: open)
         } else if let photo = message.photo {
             PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }
+        } else if let sticker = message.sticker {
+            StickerBubble(message: message, id: sticker, mine: mine)
         } else {
             bubble(message, mine: mine)
         }
@@ -253,7 +256,10 @@ struct ChatView: View {
 
     private func pending(_ item: Outgoing) -> some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(item.body).modifier(Bubble(mine: true)).opacity(0.6)
+            Group {
+                if let sticker = item.sticker { StickerImage(id: sticker) } else { Text(item.body).modifier(Bubble(mine: true)) }
+            }
+            .opacity(0.6)
             if item.held {
                 Menu {
                     Button("もう一度送信", systemImage: "arrow.clockwise") { store.retry(item) }
@@ -303,6 +309,12 @@ struct ChatView: View {
                     #if os(macOS)
                     .onSubmit(send)
                     #endif
+                if canPost {
+                    Button("スタンプ", systemImage: "face.smiling") { sheet = .stickers }
+                        .labelStyle(.iconOnly).font(.title2).buttonStyle(.plain).foregroundStyle(.secondary)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width: 36, height: 42).contentShape(.rect)
+                }
                 Button("送信", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly).font(.title).buttonStyle(.plain)
                     .symbolRenderingMode(.palette).foregroundStyle(.white, theme.fill)
