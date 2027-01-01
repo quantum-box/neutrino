@@ -229,6 +229,15 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         MainActivity.openedCode = null
     }
     LaunchedEffect(MainActivity.openedStickers) { MainActivity.openedStickers?.let { nav.home(); nav.tab = Nav.Tab.Talk; nav.open(Screen.Stickers(it)); MainActivity.openedStickers = null } }
+    // Here and not on the page that began it: the app may have been ended meanwhile, and that page closed.
+    LaunchedEffect(Member.back) {
+        val back = Member.back ?: return@LaunchedEffect
+        Member.back = null
+        // Any app can send such a link.
+        if (Secrets.member?.adding == true) lasting.launch {
+            store.attempt { Member.finish(back, adding = true)?.let { store.addLogin(it) } }
+        }
+    }
     LaunchedEffect(Reminders.opened) {
         val room = Reminders.opened ?: return@LaunchedEffect
         if (room.isEmpty()) { nav.home(); nav.tab = Nav.Tab.Plans } else nav.openChat(room)

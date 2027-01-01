@@ -680,6 +680,8 @@ struct LoginsView: View {
                 if store.keys?.tachyon == true { LabeledContent("TACHYON アカウント", value: "使えます") } else if methods?.tachyon == true {
                     Button("TACHYON アカウントを追加") { Task { await begin(member: true) } }.disabled(busy)
                 }
+                // Also without phone numbers, when the rest of this page is not there.
+                Problem(text: problem)
             } footer: { Text("新しい端末でログインするときの本人確認に使います。") }
             // Without SMS, nobody could finish what this begins.
             if methods?.phone == false { Section { Text("電話番号でのログインは、まだ使えません。").foregroundStyle(.secondary) } } else { Section {
@@ -688,7 +690,6 @@ struct LoginsView: View {
                 } else {
                     Button(store.keys?.phone == nil ? "電話番号を登録" : "新しい番号に変える") { Task { await begin(member: false) } }.disabled(busy)
                 }
-                Problem(text: problem)
             } header: { Text(store.keys?.phone == nil ? "番号を登録" : "番号を変える") } footer: {
                 Text("盗まれた端末から変えられないように、復元コードも使います。")
             } }

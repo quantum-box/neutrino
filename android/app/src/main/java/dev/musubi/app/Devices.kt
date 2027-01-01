@@ -728,11 +728,6 @@ private enum class AccountPart { Devices, Logins, Delete }
     val phone = store.keys?.phone
     BackHandler { onBack() }
     LaunchedEffect(Unit) { try { methods = Api.call("GET", "/v1/methods", null) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
-    LaunchedEffect(Member.back) {
-        val back = Member.back ?: return@LaunchedEffect
-        Member.back = null
-        work.run { Member.finish(back, adding = true)?.let { store.addLogin(it) } }
-    }
     /** The code on this device may be used only by its owner. Otherwise the one on paper is needed. */
     fun withCode(reason: String, go: suspend () -> Unit) = work.run {
         if (store.currentCode(store.loadKeys()) == null) typing = go else if (confirmOwner(reason)) go()
@@ -746,6 +741,7 @@ private enum class AccountPart { Devices, Logins, Delete }
             else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
             if (store.keys?.apple == true) Fact("Apple Account", "iPhone や Mac で使えます")
         }
+        Trouble(work.error)
         // Without SMS, nobody could finish what this begins.
         if (methods?.phone == false) return@FormPage Text("電話番号でのログインは、まだ使えません。", color = LocalColors.current.quiet)
         Text(if (phone == null) "番号を登録" else "番号を変える", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
@@ -753,7 +749,6 @@ private enum class AccountPart { Devices, Logins, Delete }
             lasting.async { store.addLogin(ticket) }.await()
             changing = false
         } else MainButton(if (phone == null) "電話番号を登録" else "新しい番号に変える", busy = work.busy) { withCode("ログインに使う電話番号を変えます") { changing = true } }
-        Trouble(work.error)
         Text("盗まれた端末から変えられないように、復元コードも使います。", color = LocalColors.current.quiet)
     }
     typing?.let { go -> TypeCodeDialog({ typing = null }) { store.keepCode(it); go() } }
