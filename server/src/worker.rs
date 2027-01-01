@@ -9,7 +9,7 @@ use tower_service::Service;
 use tracing_subscriber::fmt::MakeWriter;
 use worker::{wasm_bindgen, console_log, durable_object, event, Context, DurableObject, Env, HttpRequest, Request, Response, Result};
 
-use crate::{accounts, app, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
+use crate::{app, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
@@ -66,9 +66,9 @@ fn write_log(env: &Env) {
 // ---- who asks too often ----
 
 /// Where strangers can ask for something. The rest is for those who are signed in.
-const OPEN: [&str; 13] = [
+const OPEN: [&str; 16] = [
     "/v1/phone", "/v1/phone/check", "/v1/apple/nonce", "/v1/apple", "/v1/google/nonce", "/v1/google", "/v1/separate", "/v1/signup", "/v1/signin", "/v1/find", "/v1/return", "/v1/bots/nonce",
-    "/v1/bots/signin",
+    "/v1/bots/signin", "/v1/member/start", "/callback", "/v1/member/finish",
 ];
 
 /// Whose requests are counted together: an address, or for IPv6 the network that one customer gets.
@@ -243,9 +243,7 @@ impl DurableObject for Server {
         // First the next one, so that no mistake here can end them.
         self.object.storage().set_alarm(LOOK).await?;
         let state = self.state().await?;
-        if let Err(error) = accounts::close_due(state).await {
-            tracing::error!(%error, "closing accounts failed");
-        }
+        crate::look(state).await;
         painter::tidy(state).await;
         // Only in here does Cloudflare keep the server going while nobody is connected.
         if painter::is_waiting(state).await {

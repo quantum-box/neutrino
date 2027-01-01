@@ -3,12 +3,14 @@ package dev.musubi.app
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -100,6 +102,7 @@ class MainActivity : ComponentActivity() {
     private val aboutOwner = Question()
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { aboutPermission.answered(it) }
     private val owner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { aboutOwner.answered(it.resultCode == RESULT_OK) }
+    private val memberPage = AuthTabIntent.registerActivityResultLauncher(this) { Member.ended(it.resultUri?.takeIf { _ -> it.resultCode == AuthTabIntent.RESULT_OK }) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -142,6 +145,8 @@ class MainActivity : ComponentActivity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (intent.scheme == "call") return CallService.opened(intent)
         if (intent.scheme == "stickers") { openedStickers = intent.data?.schemeSpecificPart; return }
+        // From browsers that do not hand it over themselves.
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { Member.take(it) }
         // Any app can send one, also with something in it that cannot be read.
         if (intent.scheme == "reminder" || intent.scheme == "message") maybe { intent.getStringExtra("room") }?.let { Reminders.opened = it }
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { link ->
@@ -160,6 +165,9 @@ class MainActivity : ComponentActivity() {
         @Suppress("DEPRECATION") val intent = guard.createConfirmDeviceCredentialIntent(getString(R.string.app_name), reason) ?: return true
         return aboutOwner.ask { owner.launch(intent) }
     }
+
+    /** One of Tachyon's pages, in the browser that the person uses otherwise. It ends with a link of ours. */
+    fun openMemberPage(page: Uri) = AuthTabIntent.Builder().build().launch(memberPage, page, "musubi")
 
     companion object {
         var current: MainActivity? = null
@@ -193,6 +201,7 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         LaunchedEffect(MainActivity.openedCode) { if (store.token == null || store.waiting) MainActivity.openedCode = null }
         // Whoever comes next begins at the start.
         LaunchedEffect(store.token == null || store.waiting) { if (store.token == null || store.waiting) nav.home() }
+        LaunchedEffect(Member.closed) { if (Member.closed > 0 && store.token != null) store.recheckMember() }
         if (store.token == null) SignInScreen() else if (store.waiting) WaitingScreen() else CallCover { Main(store, nav) }
         IntruderWarning()
         ErrorDialog(store.error) { store.error = null }
@@ -220,6 +229,15 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         MainActivity.openedCode = null
     }
     LaunchedEffect(MainActivity.openedStickers) { MainActivity.openedStickers?.let { nav.home(); nav.tab = Nav.Tab.Talk; nav.open(Screen.Stickers(it)); MainActivity.openedStickers = null } }
+    // Here and not on the page that began it: the app may have been ended meanwhile, and that page closed.
+    LaunchedEffect(Member.back) {
+        val back = Member.back ?: return@LaunchedEffect
+        Member.back = null
+        // Any app can send such a link.
+        if (Secrets.member?.adding == true) lasting.launch {
+            store.attempt { Member.finish(back, adding = true)?.let { store.addLogin(it) } }
+        }
+    }
     LaunchedEffect(Reminders.opened) {
         val room = Reminders.opened ?: return@LaunchedEffect
         if (room.isEmpty()) { nav.home(); nav.tab = Nav.Tab.Plans } else nav.openChat(room)

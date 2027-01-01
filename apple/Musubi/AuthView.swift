@@ -1,7 +1,7 @@
 import AuthenticationServices
 import SwiftUI
 
-/// Prove a phone number or Apple account, then go on to the account behind it or make one.
+/// Prove a phone number or an account elsewhere, then go on to the account behind it or make one.
 struct AuthView: View {
     @Environment(Store.self) private var store
     @State private var ticket: Ticket?
@@ -43,15 +43,15 @@ private struct Newcomer: View {
         if isNew { NewAccount(ticket: ticket, back: back) } else if let found {
             Heading(title: "あなたのアカウントですか？", text: "復元コードで見つかりました。")
             Person(name: found.name, handle: found.handle)
-            Text(ticket.isPhone ? "続けると、これからはこの電話番号でログインします。前の番号では入れなくなります。" : "続けると、これからはこの Apple Account でもログインできます。前の電話番号でも、まだ入れます。手放した番号なら、あとで「ログイン方法」から変えてください。")
+            Text(ticket.isPhone ? "続けると、これからはこの電話番号でログインします。前の番号では入れなくなります。" : "続けると、これからはこの\(ticket.place)でもログインできます。前の電話番号でも、まだ入れます。手放した番号なら、あとで「ログイン方法」から変えてください。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Problem(text: problem)
             Going(title: "このアカウントに戻る", busy: busy, account: found.account, handle: found.handle, problem: $problem) { comeBack(found) }
             Button("戻る") { self.found = nil }.buttonStyle(.plain).foregroundStyle(.tint).disabled(busy).frame(maxWidth: .infinity, minHeight: 44)
         } else {
-            Heading(title: "はじめての番号です", text: "この番号や Apple Account のアカウントは、まだありません。")
+            Heading(title: ticket.isPhone ? "はじめての番号です" : "はじめてのログインです", text: "この\(ticket.place)のアカウントは、まだありません。")
             BigButton(title: "新しくはじめる") { isNew = true }
-            Text("前から使っている方は、新しくはじめないでください。前のスマホが使えるなら、先にそちらの「ログイン方法」で番号を変えます。前の番号が使えるなら、その番号でログインします。どちらもなければ、復元コードを使います。")
+            Text(ticket.isPhone ? "前から使っている方は、新しくはじめないでください。前のスマホが使えるなら、先にそちらの「ログイン方法」で番号を変えます。前の番号が使えるなら、その番号でログインします。どちらもなければ、復元コードを使います。" : "前から使っている方は、新しくはじめないでください。前と同じ方法でログインするか、復元コードを使います。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button("復元コードがある") { typing = true }.buttonStyle(.plain).foregroundStyle(.tint).frame(maxWidth: .infinity, minHeight: 44)
                 .sheet(isPresented: $typing) {
@@ -100,9 +100,10 @@ private struct Heading: View {
     }
 }
 
-/// Asks for a phone number and the code sent to it, or for the Apple account.
+/// Asks for a phone number and the code sent to it, or for an account elsewhere.
 struct Proof: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.webAuthenticationSession) private var browser
     @State private var phone = ""
     @State private var code = ""
     @State private var sent = false
@@ -167,7 +168,8 @@ struct Proof: View {
                 Problem(text: problem)
                 if hasPhone { BigButton(title: "確認コードを受け取る", busy: busy, disabled: phone.isEmpty, action: send) }
                 if methods?.apple == true, !phoneOnly { apple }
-                if !hasPhone, methods?.apple != true { Text("このサーバーでは、まだこの端末からログインできません。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if methods?.tachyon == true, !phoneOnly { BigButton(title: "TACHYON で続ける", busy: busy, action: member) }
+                if !hasPhone, methods?.apple != true, methods?.tachyon != true { Text("このサーバーでは、まだこの端末からログインできません。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
         .task { if !phoneOnly { await ask() } }
@@ -189,12 +191,16 @@ struct Proof: View {
             run {
                 defer { Task { await newNonce() } }
                 var ticket: Ticket = try await API.call("POST", "/v1/apple", token: nil, body: ["token": String(decoding: token, as: UTF8.self)])
-                ticket.byApple = true
+                ticket.by = .apple
                 try await done(ticket)
             }
         }
         .signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
         .frame(height: 50).disabled(nonce == nil || busy)
+    }
+
+    private func member() {
+        run { if let ticket = try await Member.signIn(browser) { try await done(ticket) } }
     }
 
     private func newNonce() async {
@@ -287,18 +293,21 @@ private struct Welcome: View {
     let use: (Ticket?) -> Void
 
     var body: some View {
-        Heading(title: "あなたのアカウントですか？", text: "この番号や Apple Account には、すでにアカウントがあります。")
+        Heading(title: "あなたのアカウントですか？", text: "この\(ticket.place)には、すでにアカウントがあります。")
         Person(name: ticket.user?.name ?? "", handle: ticket.user?.handle ?? "")
         Problem(text: problem)
         Going(title: "自分のアカウント", busy: busy, account: ticket.account, handle: ticket.user?.handle, problem: $problem) { run { try await store.signIn(with: ticket) } }
-        Button("ほかの人のアカウント") {
-            run {
-                do { use(try await API.call("POST", "/v1/separate", token: nil, body: ["ticket": ticket.ticket])) } catch let error as APIError where error.status == 409 {
-                    throw APIError(status: 409, text: "このアカウントは最近も使われているので、この番号ではまだ始められません。別の番号か Apple Account を使ってください。")
+        // Unlike numbers, the others are never given to somebody else.
+        if ticket.isPhone {
+            Button("ほかの人のアカウント") {
+                run {
+                    do { use(try await API.call("POST", "/v1/separate", token: nil, body: ["ticket": ticket.ticket])) } catch let error as APIError where error.status == 409 {
+                        throw APIError(status: 409, text: "このアカウントは最近も使われているので、この番号ではまだ始められません。別の番号か、ほかのログイン方法を使ってください。")
+                    }
                 }
             }
+            .buttonStyle(.plain).foregroundStyle(.tint).disabled(busy).frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.plain).foregroundStyle(.tint).disabled(busy).frame(maxWidth: .infinity, minHeight: 44)
         Button("最初に戻る") { use(nil) }.buttonStyle(.plain).foregroundStyle(.tint).frame(maxWidth: .infinity, minHeight: 44)
     }
 

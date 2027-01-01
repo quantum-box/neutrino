@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use std::{collections::HashMap, future::IntoFuture, sync::Mutex};
 
-use chat_server::{app, Files, Push, Signer, Sms, State, Way};
+use chat_server::{app, Files, Member, Push, Signer, Sms, State, Way};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -43,11 +43,22 @@ impl Server {
     pub async fn with(ai: Option<anthropic::Client>, signer: Option<Signer>) -> Self {
         Self::ringing(ai, signer, Way::Memory(Mutex::default())).await
     }
+    /// Where people sign in as members of Tachyon, or nowhere.
+    pub async fn member(member: Option<Member>) -> Self {
+        Self::all(None, None, Way::Memory(Mutex::default()), member).await
+    }
     pub async fn ringing(ai: Option<anthropic::Client>, signer: Option<Signer>, way: Way) -> Self {
+        Self::all(ai, signer, way, None).await
+    }
+    async fn all(ai: Option<anthropic::Client>, signer: Option<Signer>, way: Way, member: Option<Member>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut push = Push::new(way);
         push.wait = std::time::Duration::from_millis(400);
         let state = State::open(dir.path().join("server.db").to_str().unwrap(), ai, Sms::Memory(Mutex::new(HashMap::new())), signer.into_iter().collect(), push).await.unwrap().with_files(Files::Memory(Mutex::default()));
+        let state = match member {
+            Some(member) => state.with_member(member),
+            None => state,
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = listener.local_addr().unwrap().to_string();
         tokio::spawn(axum::serve(listener, app(state.clone())).into_future());

@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 -- How a person proves who they are. This alone lets no device in.
 CREATE TABLE IF NOT EXISTS logins (
-  kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple', 'google')),
+  kind TEXT NOT NULL CHECK (kind IN ('phone', 'apple', 'google', 'tachyon')),
   subject TEXT NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id),
   PRIMARY KEY (kind, subject),
@@ -33,7 +33,13 @@ CREATE TABLE IF NOT EXISTS phone_codes (
 CREATE TABLE IF NOT EXISTS sms (phone TEXT NOT NULL, sent_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sms_sent ON sms(sent_at);
 CREATE TABLE IF NOT EXISTS nonces (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
--- Proof of a phone number, or an account at Apple or Google, good for one sign-in.
+-- Sign-ins that are going on in a browser, at Tachyon. challenge: the hash of a secret that the app keeps.
+CREATE TABLE IF NOT EXISTS member_turns (turn TEXT PRIMARY KEY, verifier TEXT NOT NULL, challenge TEXT NOT NULL, expires_at INTEGER NOT NULL);
+-- What came of them, until the app fetches it.
+CREATE TABLE IF NOT EXISTS member_answers (code TEXT PRIMARY KEY, challenge TEXT NOT NULL, subject TEXT NOT NULL, expires_at INTEGER NOT NULL);
+-- When Tachyon was last asked who left.
+CREATE TABLE IF NOT EXISTS member_look (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);
+-- Proof of a phone number, or an account at Apple, Google or Tachyon, good for one sign-in.
 CREATE TABLE IF NOT EXISTS tickets (
   hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

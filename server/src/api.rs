@@ -15,7 +15,7 @@ use crate::{
     accounts::{self, Human, Me},
     clock, envelopes,
     hub::Event,
-    invites,
+    invites, member,
     now_ms,
     operators::may_reach_others,
     push,
@@ -60,6 +60,11 @@ pub fn app(state: State) -> Router {
         .route("/v1/apple", post(accounts::check_apple))
         .route("/v1/google/nonce", post(accounts::nonce))
         .route("/v1/google", post(accounts::check_google))
+        .route("/v1/member/start", post(member::start))
+        .route("/callback", get(member::callback))
+        .route("/v1/member/finish", post(member::finish))
+        .route("/v1/member/account", get(member::account))
+        .route("/v1/member/recheck", post(member::recheck))
         .route("/v1/separate", post(accounts::separate))
         .route("/v1/signup", post(accounts::signup))
         .route("/v1/signin", post(accounts::signin))

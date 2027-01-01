@@ -211,10 +211,10 @@ pub async fn still_active(tx: &mut Conn, device: &Option<String>) -> Result<(), 
 /// `google` is the client id that the app needs for asking Google. It is not a secret.
 pub async fn methods(Ctx(state): Ctx<State>) -> Json<Value> {
     let of = |who| state.signers.iter().find(|s| s.who == who);
-    Json(json!({ "phone": !matches!(state.sms, Sms::Off), "apple": of(Who::Apple).is_some(), "google": of(Who::Google).map(|s| &s.audience) }))
+    Json(json!({ "phone": !matches!(state.sms, Sms::Off), "apple": of(Who::Apple).is_some(), "google": of(Who::Google).map(|s| &s.audience), "tachyon": state.member.is_some() }))
 }
 
-/// Shown once after a phone number, or an account at Apple or Google, was proved. Good for one sign-in.
+/// Shown once after a phone number, or an account at Apple, Google or Tachyon, was proved. Good for one sign-in.
 #[derive(Serialize)]
 pub struct Ticket {
     ticket: String,
@@ -223,7 +223,7 @@ pub struct Ticket {
     user: Option<User>,
 }
 
-async fn write_ticket(state: &State, kind: &str, subject: &str) -> Result<Ticket, ApiError> {
+pub async fn write_ticket(state: &State, kind: &str, subject: &str) -> Result<Ticket, ApiError> {
     let user: Option<User> = db::query_as(
         "SELECT u.id, u.handle, u.name, u.kind, u.owner_id FROM users u JOIN logins l ON l.user_id = u.id WHERE l.kind = ? AND l.subject = ?",
     )
@@ -708,6 +708,8 @@ pub struct Keys {
     phone: Option<String>,
     apple: bool,
     google: bool,
+    /// Whether they are a member of our directory at Tachyon, and can be asked about there. Then that is where they leave.
+    tachyon: bool,
     /// The number of the current recovery code's box, and the key of the history sealed for it.
     code_n: i64,
     code_parcel: Option<String>,
@@ -738,6 +740,7 @@ pub async fn keys(Ctx(state): Ctx<State>, visitor: Visitor) -> Api<Keys> {
         phone: logins.iter().find(|l| l.0 == "phone").map(|l| format!("…{}", &l.1[l.1.len() - 4..])),
         apple: logins.iter().any(|l| l.0 == "apple"),
         google: logins.iter().any(|l| l.0 == "google"),
+        tachyon: state.member.as_ref().is_some_and(|m| logins.iter().any(|l| l.0 == "tachyon" && m.within(&l.1).is_some())),
         code_n: db::query_scalar("SELECT CAST(COALESCE(JSON_EXTRACT(box, '$.n'), 0) AS INTEGER) FROM recovery WHERE user_id = ?").bind(id).fetch_one(db).await?,
         code_parcel,
         leaves_at: db::query_scalar("SELECT leaves_at FROM users WHERE id = ?").bind(id).fetch_one(db).await?,

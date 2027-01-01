@@ -1,3 +1,4 @@
+import AuthenticationServices
 import PhotosUI
 import SwiftUI
 #if os(iOS)
@@ -659,9 +660,15 @@ struct TypeCodeView: View {
 /// How I sign in, and moving to a new phone number.
 struct LoginsView: View {
     @Environment(Store.self) private var store
+    @Environment(\.webAuthenticationSession) private var browser
     @State private var changing = false
     @State private var typing = false
-    @State private var hasPhone = true
+    @State private var methods: SignInMethods?
+    /// Which way to sign in is being changed.
+    @State private var isMember = false
+    /// The code was right, and the sheet is about to go.
+    @State private var typed = false
+    @State private var busy = false
     @State private var problem: String?
 
     var body: some View {
@@ -670,15 +677,19 @@ struct LoginsView: View {
                 LabeledContent("電話番号", value: store.keys?.phone ?? "なし")
                 if store.keys?.apple == true { LabeledContent("Apple Account", value: "使えます") }
                 if store.keys?.google == true { LabeledContent("Google アカウント", value: "Android で使えます") }
+                if store.keys?.tachyon == true { LabeledContent("TACHYON アカウント", value: "使えます") } else if methods?.tachyon == true {
+                    Button("TACHYON アカウントを追加") { Task { await begin(member: true) } }.disabled(busy)
+                }
+                // Also without phone numbers, when the rest of this page is not there.
+                Problem(text: problem)
             } footer: { Text("新しい端末でログインするときの本人確認に使います。") }
             // Without SMS, nobody could finish what this begins.
-            if !hasPhone { Section { Text("電話番号でのログインは、まだ使えません。").foregroundStyle(.secondary) } } else { Section {
+            if methods?.phone == false { Section { Text("電話番号でのログインは、まだ使えません。").foregroundStyle(.secondary) } } else { Section {
                 if changing {
                     Proof(phoneOnly: true) { try await store.add(login: $0); changing = false }
                 } else {
-                    Button(store.keys?.phone == nil ? "電話番号を登録" : "新しい番号に変える") { Task { await begin() } }
+                    Button(store.keys?.phone == nil ? "電話番号を登録" : "新しい番号に変える") { Task { await begin(member: false) } }.disabled(busy)
                 }
-                Problem(text: problem)
             } header: { Text(store.keys?.phone == nil ? "番号を登録" : "番号を変える") } footer: {
                 Text("盗まれた端末から変えられないように、復元コードも使います。")
             } }
@@ -687,20 +698,31 @@ struct LoginsView: View {
         .navigationTitle("ログイン方法")
         .inlineTitle()
         .task { _ = try? await store.loadKeys() }
-        .task { if let known: SignInMethods = try? await API.call("GET", "/v1/methods", token: nil) { hasPhone = known.phone } }
-        .sheet(isPresented: $typing) {
-            TypeCodeView(title: "復元コード") { try await store.keep(code: $0); changing = true }.modifier(IntruderWarning())
+        .task { methods = try? await API.call("GET", "/v1/methods", token: nil) }
+        // The browser can only open once the sheet is gone.
+        .sheet(isPresented: $typing, onDismiss: { if typed { typed = false; Task { await go() } } }) {
+            TypeCodeView(title: "復元コード") { try await store.keep(code: $0); typed = true }.modifier(IntruderWarning())
         }
     }
 
     /// The code on this device may be used only by its owner. Otherwise the one on paper is needed.
-    private func begin() async {
-        problem = nil
+    private func begin(member: Bool) async {
+        (problem, isMember, busy) = (nil, member, true)
+        defer { busy = false }
         do {
             let now = try await store.loadKeys()
-            if store.currentCode(now) == nil { typing = true } else {
-                changing = await confirmOwner("ログインに使う電話番号を変えます")
+            if store.currentCode(now) == nil { typing = true } else if await confirmOwner(member ? "ログイン方法を追加します" : "ログインに使う電話番号を変えます") {
+                await go()
             }
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func go() async {
+        guard isMember else { return changing = true }
+        busy = true
+        defer { busy = false }
+        do {
+            if let ticket = try await Member.signIn(browser) { try await store.add(login: ticket) }
         } catch { problem = error.localizedDescription }
     }
 }
@@ -753,12 +775,15 @@ private struct CopyText: View {
     }
 }
 
-/// Deleting the account, with a week to think again.
+/// Deleting the account, with a week to think again. Members of Tachyon leave there, and at once.
 struct DeleteAccountView: View {
     @Environment(Store.self) private var store
+    @Environment(\.webAuthenticationSession) private var browser
     @State private var asking = false
     @State private var busy = false
     @State private var problem: String?
+
+    private var isMember: Bool { store.keys?.tachyon == true }
 
     var body: some View {
         Form {
@@ -766,12 +791,12 @@ struct DeleteAccountView: View {
             Section {
                 Text("スマホを替えるだけなら、削除はいりません。「スマホを替える・なくした」から移せます。")
             }
-            if store.keys?.leaves == nil {
+            if isMember || store.keys?.leaves == nil {
                 Section {
-                    Button("アカウントを削除", role: .destructive) { asking = true }.disabled(busy)
+                    Button("アカウントを削除", role: .destructive) { if isMember { leave() } else { asking = true } }.disabled(busy)
                     Problem(text: problem)
                 } footer: {
-                    Text("7日後に削除します。それまでは、どの端末からでも取り消せます。\n\n名前、ID、友だち、予定、預けた会話の控えが消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + (store.bots.isEmpty ? "" : "\n\nボットも止まり、元には戻せません。"))
+                    Text((isMember ? "TACHYON の画面を開きます。そこで退会すると、このアカウントもすぐに削除します。取り消せません。" : "7日後に削除します。それまでは、どの端末からでも取り消せます。") + "\n\n名前、ID、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + (store.bots.isEmpty ? "" : "\n\nボットも止まり、元には戻せません。"))
                 }
             }
         }
@@ -787,6 +812,18 @@ struct DeleteAccountView: View {
                     do { try await store.askToDelete() } catch { problem = error.localizedDescription }
                 }
             }
+        }
+    }
+
+    private func leave() {
+        (busy, problem) = (true, nil)
+        Task {
+            defer { busy = false }
+            guard await confirmOwner("アカウントを削除します") else { return }
+            do {
+                try await Member.openAccount(browser, token: store.token)
+                try await store.recheckMember()
+            } catch { problem = error.localizedDescription }
         }
     }
 }
