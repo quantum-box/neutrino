@@ -56,6 +56,14 @@ spec:
         # The same for "Sign in with Google": the web client's ID, which Google shows to anybody. Not its secret.
         - name: GOOGLE_CLIENT_ID
           value: 8983716058-08o1mf5o8qr7n685ivih3vu86s7qbhpm.apps.googleusercontent.com
+        # Sign-in for members of Tachyon. Both are in the address of its page. The third part is the secret.
+        - name: MEMBER_ISSUER
+          value: https://api.n1.tachy.one/end-users/eud_01mb7vaxas28ng8mqfpxjqvq8m
+        - name: MEMBER_CLIENT_ID
+          value: tachyon_oc_01mb7vbnrq876336263y0am2ek
+        - name: MEMBER_CLIENT_SECRET
+          valueFrom:
+            secret: neutrino/MEMBER_CLIENT_SECRET
       readinessProof:
         path: /health
         expectedBody: ok
