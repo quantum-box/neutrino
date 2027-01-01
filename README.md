@@ -123,12 +123,13 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 電話番号、Apple、Google と並ぶ、本人確認の方法の1つです。端末の鍵、復元コード、会話の暗号化は変わりません。
 
 1. TACHYON にアプリを登録する。戻り先は `PUBLIC_URL` に `/callback` を付けたもの、scope は `openid`
-2. サーバーに `MEMBER_ISSUER`（`https://…/end-users/eud_…`）、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` を渡す。最後のものは秘密なので、コミットしない
+2. サーバーに `MEMBER_ISSUER`（`https://…/end-users/eud_…`）、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` を渡す。最後のものは秘密なので、コミットしない。Tachyon Cloud では先に秘密の値として入れ、残りの2つを `tachyon.yaml` に書いて `main` に入れると、次の版から使われる
 3. `/v1/methods` の `tachyon` が `true` になり、アプリに「TACHYON で続ける」が出る
 
 - サーバーが受け取るのは会員の番号だけです。TACHYON の token は、確かめたらすぐに失効させ、残しません。
 - 同じ人でも、Apple や Google で直接ログインしたときとは別のアカウントになります。「ログイン方法」から、使っているアカウントに TACHYON を足せます。
 - 会員がアプリの「アカウントの削除」を開くと、TACHYON の退会の画面に進みます。退会すると、neutrino のアカウントもすぐに閉じます。取り消せません。
+- TACHYON の画面の「すべての端末からログアウト」は、neutrino の端末には効きません。TACHYON は本人確認にだけ使い、端末は neutrino が自分の一覧で管理するためです。
 - 別のアプリから退会した会員は、6時間ごとに TACHYON に尋ねて見つけます。TACHYON が答えないときは、だれも消しません。
 
 ## 決めたこと
