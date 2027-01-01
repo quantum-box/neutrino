@@ -1,4 +1,5 @@
 import CKeys
+import CryptoKit
 import Foundation
 import Security
 import Synchronization
@@ -163,6 +164,40 @@ final class Vault: Sendable {
     }
     func discard(_ id: String) throws { let _: Empty = try ask("discard", ["id": id]) }
     func draft(_ text: String, in room: String) throws { let _: Empty = try ask("draft", ["room": room, "text": text]) }
+
+    // MARK: Stickers of my own
+
+    func stickers() throws -> [OwnSticker] {
+        struct Output: Decodable { let stickers: [OwnSticker] }
+        let all: Output = try ask("stickers", Empty())
+        return all.stickers
+    }
+    /// `plain`: without the words, if that is known.
+    func sticker(_ id: String, plain: Bool) throws -> Data? {
+        struct Input: Encodable { let id: String, plain: Bool }
+        struct Output: Decodable { let picture: Data? }
+        let found: Output = try ask("sticker", Input(id: id, plain: plain))
+        return found.picture
+    }
+    /// The same picture again takes its own place.
+    func keep(sticker title: String, picture: Data, plain: Data?) throws {
+        struct Input: Encodable { let id: String, title: String, picture: Data, plain: Data?, at: Int64 }
+        let id = SHA256.hash(data: picture).map { String(format: "%02x", $0) }.joined()
+        let _: Empty = try ask("keep_sticker", Input(id: id, title: title, picture: picture, plain: plain, at: Int64(Date.now.timeIntervalSince1970 * 1000)))
+    }
+    func drop(sticker id: String) throws { let _: Empty = try ask("drop_sticker", ["id": id]) }
+
+    enum StickerWork: String, Encodable { case talk, set }
+    /// What `StickerMaker` and `StickerSet` write about themselves.
+    func work(_ name: StickerWork) throws -> String? {
+        struct Output: Decodable { let text: String? }
+        let found: Output = try ask("sticker_work", ["name": name])
+        return found.text
+    }
+    func keep(_ name: StickerWork, _ text: String?) throws {
+        struct Input: Encodable { let name: StickerWork, text: String? }
+        let _: Empty = try ask("keep_sticker_work", Input(name: name, text: text))
+    }
 
     // MARK: Photos. These need no file.
 

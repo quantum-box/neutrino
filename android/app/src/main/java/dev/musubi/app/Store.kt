@@ -102,6 +102,14 @@ class Store {
             if (!new) queued.clear()
         }
 
+    /** Stickers that I have made, the newest first. Only this device has them. */
+    var stickers: List<OwnSticker> by mutableStateOf(emptyList())
+        private set
+    /** Goes on when its page is closed. */
+    val maker = StickerMaker(this)
+    var stickerAiAllowed: Boolean by mutableStateOf(false)
+        private set
+
     sealed interface Doubt {
         /** Their key is not the one this device knows. The new list, to accept once they confirm it. */
         data class NewKey(val list: String) : Doubt
@@ -319,7 +327,7 @@ class Store {
         loadConsent()
     }
 
-    private fun loadConsent() { account?.let { allowed = Place.isSet("aiAllowed:$it") } }
+    private fun loadConsent() { account?.let { allowed = Place.isSet("aiAllowed:$it"); stickerAiAllowed = Place.isSet("stickerAi:$it") } }
 
     /** Takes this device off my list, then forgets everything on it. If my list is in doubt, it
      * can only end the sign-in. */
@@ -374,7 +382,8 @@ class Store {
         disconnect()
         leaving(false, account)
         Place.forget("aiAllowed:$account")
-        allowed = false
+        Place.forget("stickerAi:$account")
+        allowed = false; stickerAiAllowed = false
         wasEnded = false
         forget()
     }
@@ -418,6 +427,7 @@ class Store {
         friends = emptyList(); requests = emptyList(); joined = emptyList(); rooms = emptyList()
         chats = emptyMap(); keptPlans = emptyMap(); keptTasks = emptyMap(); listed = emptyList(); waitingFor = emptyMap(); seen = emptyMap()
         told.clear(); written.clear(); namedDesk = null
+        stickers = emptyList(); maker.forget()
         messages = emptyMap(); replying = emptyMap(); jump = null; outgoing = emptyList(); photos = emptyList(); typing = emptyMap(); drafts = emptyMap()
         savedDrafts = emptyMap(); shown.clear(); hasEarlier = emptySet()
     }
@@ -1170,6 +1180,8 @@ class Store {
         // Before anything from the server is judged by it.
         ledger = state.ledger
         savedDrafts = state.drafts
+        stickers = maybe { vault.stickers() }.orEmpty()
+        maker.restore(maybe { vault.stickerWork(Vault.Work.Talk) }, maybe { vault.stickerWork(Vault.Work.Set) })
         drafts = state.drafts + drafts
         outgoing = state.outgoing + lost.map { it.copy(held = true) }
         if (opened.damaged) error = "この端末の控えが壊れていたか、なくなっていました。読めた分だけ残しましたが、これまでの会話、書きかけの文、送れていなかったメッセージに、欠けがあるかもしれません。"
@@ -1494,8 +1506,8 @@ class Store {
     /** Erases it on every device that hears of it. */
     suspend fun unsend(message: Message) = attempt {
         post("unsend", mapOf("to" to message.clientId), message.roomId)
-        // Without its key nobody can open the photo any more. The server need not keep it either.
-        message.photo?.let { photo -> maybe { Api.call<Empty>("DELETE", "/v1/mls/rooms/${message.roomId}/files/${photo.file}", token) } }
+        // Without its key nobody can open the picture any more. The server need not keep it either.
+        message.file?.let { file -> maybe { Api.call<Empty>("DELETE", "/v1/mls/rooms/${message.roomId}/files/$file", token) } }
     }
 
     /** Kept on this device before anything else, so that it cannot get lost on the way. */
@@ -1883,7 +1895,7 @@ class Store {
                         val isOffline = (e as? ApiError)?.status == 0
                         val isHere = photos.any { it.id == next.id }
                         photos = photos.map { if (it.id == next.id || isOffline) it.copy(held = true) else it }
-                        if (isHere && e !is CancellationException) error = (e as? Trouble)?.message ?: "写真を送れませんでした。"
+                        if (isHere && e !is CancellationException) error = (e as? Trouble)?.message ?: if (next.title == null) "写真を送れませんでした。" else "スタンプを送れませんでした。"
                     }
                 }
             } finally { sendingPhotos = false }
@@ -1902,9 +1914,37 @@ class Store {
         val tries = item.tries + UUID.randomUUID().toString()
         change(item.id) { it.copy(tries = tries) }
         withContext(Dispatchers.IO) { Photos.keep(sealed.data, sealed.photo.file) }
-        post("photo", sealed.photo, item.roomId, tries)
+        if (item.title == null) post("photo", sealed.photo, item.roomId, tries)
+        else post(Sticker.KIND, Sticker.Own(title = item.title, picture = sealed.photo), item.roomId, tries)
         photos = photos.filter { it.id != item.id }
     }
+
+    // Stickers of my own
+
+    fun allowStickerAi(yes: Boolean) { stickerAiAllowed = yes; account?.let { Place.set("stickerAi:$it", yes) } }
+
+    private inline fun <T> kept(work: (Vault) -> T): T? = try { work(vault ?: throw KeyError("vault")) } catch (e: Exception) { checkVault(); error = e.message; null }
+    fun picture(of: OwnSticker, plain: Boolean = false): ByteArray? = maybe { vault?.sticker(of.id, plain) }
+    /** [plain]: without the words, if that is known. */
+    fun keep(title: String, picture: ByteArray, plain: ByteArray?): Boolean = kept { it.keepSticker(title, picture, plain); stickers = it.stickers() } != null
+    fun drop(sticker: OwnSticker) { kept { it.dropSticker(sticker.id); stickers = it.stickers() } }
+    fun send(sticker: OwnSticker, room: String) {
+        val png = kept { it.sticker(sticker.id, false) } ?: return
+        photos = photos + SendingPhoto(room, Picture.sticker(png) ?: return, title = sticker.title)
+        sendPhotos()
+    }
+    /** One that I sent, perhaps with another phone. */
+    suspend fun keep(message: Message) = attempt {
+        val drawn = message.drawn ?: return@attempt
+        val png = Photos.jpeg(drawn.picture, message.roomId, token)
+        if (Drawing.decode(png) != null) keep(drawn.title, png, null)
+    }
+    suspend fun aboutStickers(): StickerMaker.About = Api.call("GET", "/v1/stickers", token)
+    fun keepWork(of: Vault.Work, text: String?): Boolean = kept { it.keepStickerWork(of, text) } != null
+    suspend fun order(order: StickerSet.Asked) { Api.call<Empty, _>("POST", "/v1/stickers/sets", token, order) }
+    suspend fun progress(id: String): StickerSet.Progress = Api.call("GET", "/v1/stickers/sets/$id", token)
+    suspend fun fetchSticker(id: String, n: Int): ByteArray = Api.bytes("GET", "/v1/stickers/sets/$id/$n", token, null)
+    suspend fun clearSet(id: String) { Api.call<Empty>("DELETE", "/v1/stickers/sets/$id", token) }
 
     // The AI
 
@@ -2134,7 +2174,7 @@ class Store {
         return when (message.kind) {
             "" -> message.body
             "photo" -> "写真"
-            Sticker.KIND -> message.sticker?.let { Sticker.words(it) } ?: "スタンプ"
+            Sticker.KIND -> message.stickerWords
             "unsent" -> "${who}がメッセージの送信を取り消しました"
             "call" -> message.call?.text(message.senderId == me?.id) ?: "通話"
             "shown" -> {

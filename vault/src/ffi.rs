@@ -38,7 +38,16 @@ enum What {
     Outgoing,
     Discard { id: String },
     Draft { room: String, text: String },
-    /// These need no file. The photo and the sealed file are in base64.
+    /// Those that the person has made. Pictures are in base64.
+    Stickers,
+    Sticker { id: String, #[serde(default)] plain: bool },
+    KeepSticker { id: String, title: String, picture: String, #[serde(default)] plain: Option<String>, at: i64 },
+    DropSticker { id: String },
+    /// `name`: the talk or the set.
+    StickerWork { name: String },
+    /// None: there is none any more.
+    KeepStickerWork { name: String, #[serde(default)] text: Option<String> },
+    /// These need no file. A sticker is sealed like a photo. The photo and the sealed file are in base64.
     SealPhoto { jpeg: String, w: i64, h: i64 },
     OpenPhoto { photo: Photo, sealed: String },
     /// Something happened about a call. The answer is what the app has to do, and what to show.
@@ -103,6 +112,12 @@ fn answer(ask: Ask) -> Result<Value> {
             return Ok(json!({ "outgoing": vault.outgoing()? }));
         }
         What::Discard { id } => vault.discard(&id)?,
+        What::Stickers => return Ok(json!({ "stickers": vault.stickers()? })),
+        What::Sticker { id, plain } => return Ok(json!({ "picture": vault.sticker(&id, plain)?.map(|p| BASE64_STANDARD.encode(&p[..])) })),
+        What::KeepSticker { id, title, picture, plain, at } => vault.keep_sticker(&id, &title, &bytes(&picture)?, plain.as_deref().map(bytes).transpose()?.as_deref(), at)?,
+        What::DropSticker { id } => vault.drop_sticker(&id)?,
+        What::StickerWork { name } => return Ok(json!({ "text": vault.sticker_work(&name)? })),
+        What::KeepStickerWork { name, text } => vault.keep_sticker_work(&name, text.as_deref())?,
         What::Draft { room, text } => vault.draft(&room, &text)?,
         What::Open { .. } | What::Close | What::SealPhoto { .. } | What::OpenPhoto { .. } | What::Call { .. } => unreachable!("handled above"),
     }

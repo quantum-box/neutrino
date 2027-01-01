@@ -57,6 +57,14 @@ struct API: Sendable {
     }
     static func fetch(_ path: String, token: String?) async throws -> Data { try await answer(to: request(path, token: token)) }
 
+    /// Bytes for a question in JSON.
+    static func fetch(_ path: String, token: String?, for question: some Encodable) async throws -> Data {
+        var request = request(path, token: token)
+        (request.httpMethod, request.httpBody) = ("POST", try JSONEncoder().encode(question))
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await answer(to: request)
+    }
+
     private static func answer(to request: URLRequest) async throws -> Data {
         let (data, response): (Data, URLResponse)
         do {

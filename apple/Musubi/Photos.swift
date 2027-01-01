@@ -11,8 +11,8 @@ struct Picture: Sendable {
     static let mostBytes = (4 << 20) - (64 << 10) - 4
 
     /// Where and when it was taken, and with what, stays behind: only the pixels are taken over.
-    init?(_ data: Data) {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let small = Self.decode(source, longest: Self.longestSide),
+    init?(_ data: Data, longest: Int = Self.longestSide, most: Int = Self.mostBytes) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let small = Self.decode(source, longest: longest),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let canvas = CGContext(data: nil, width: small.width, height: small.height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return nil }
@@ -27,7 +27,7 @@ struct Picture: Sendable {
             guard let writer = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
             CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
             guard CGImageDestinationFinalize(writer) else { return nil }
-            if out.length <= Self.mostBytes {
+            if out.length <= most {
                 (jpeg, width, height) = (out as Data, image.width, image.height)
                 return
             }
@@ -35,8 +35,14 @@ struct Picture: Sendable {
         return nil
     }
 
+    /// One that this app has made itself.
+    init?(sticker png: Data) {
+        guard let image = Drawing.decode(png) else { return nil }
+        (jpeg, width, height) = (png, image.width, image.height)
+    }
+
     /// Never larger in memory than asked for, whatever the file says about itself.
-    fileprivate static func decode(_ source: CGImageSource, longest: Int) -> CGImage? {
+    static func decode(_ source: CGImageSource, longest: Int) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: longest,
@@ -48,6 +54,8 @@ struct Picture: Sendable {
 struct SendingPhoto: Identifiable, Sendable {
     let id = UUID().uuidString
     let roomId: String, picture: Picture
+    /// Of a sticker.
+    var title: String?
     /// Sealed once, so that trying again does not leave a second file at the server.
     var sealed: Vault.Sealed?
     var isAtServer = false
@@ -90,6 +98,15 @@ enum Photos {
         if let known = shown.object(forKey: key) { return known.image }
         let jpeg = try await jpeg(photo, room: room, token: token)
         guard let image = await Task.detached(operation: { decode(jpeg, longest: longest) }).value else { throw APIError(status: 1, text: "この写真は表示できません。") }
+        shown.setObject(Shown(image), forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+
+    static func sticker(_ picture: Photo, room: String, token: String?) async throws -> CGImage {
+        let key = picture.file as NSString
+        if let known = shown.object(forKey: key) { return known.image }
+        let png = try await jpeg(picture, room: room, token: token)
+        guard let image = await Task.detached(operation: { Drawing.decode(png) }).value else { throw APIError(status: 1, text: "このスタンプは表示できません。") }
         shown.setObject(Shown(image), forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
@@ -159,17 +176,19 @@ struct SendingPhotoBubble: View {
     @Environment(Store.self) private var store
     let item: SendingPhoto
     @State private var image: CGImage?
+    private var isSticker: Bool { item.title != nil }
+    private var place: CGSize { isSticker ? CGSize(width: 150, height: 150) : size(item.picture.width, item.picture.height) }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             ZStack {
-                Color.received
+                if !isSticker { Color.received }
                 if let image { Image(decorative: image, scale: 1).resizable().scaledToFill().opacity(0.6) }
                 if !item.held { ProgressView() }
             }
-            .frame(width: size(item.picture.width, item.picture.height).width, height: size(item.picture.width, item.picture.height).height)
-            .clipShape(.rect(cornerRadius: 18))
-            .accessibilityElement().accessibilityLabel(item.held ? "写真" : "写真を送信しています")
+            .frame(width: place.width, height: place.height)
+            .clipShape(.rect(cornerRadius: isSticker ? 0 : 18))
+            .accessibilityElement().accessibilityLabel((isSticker ? "スタンプ" : "写真") + (item.held ? "" : "を送信しています"))
             if item.held {
                 Menu {
                     Button("もう一度送信", systemImage: "arrow.clockwise") { store.retry(item) }
@@ -183,8 +202,8 @@ struct SendingPhotoBubble: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48).padding(.top, 2)
         .task {
-            let jpeg = item.picture.jpeg
-            image = await Task.detached { Photos.decode(jpeg, longest: 800) }.value
+            let (jpeg, isSticker) = (item.picture.jpeg, isSticker)
+            image = await Task.detached { isSticker ? Drawing.decode(jpeg) : Photos.decode(jpeg, longest: 800) }.value
         }
     }
 }

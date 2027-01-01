@@ -17,6 +17,7 @@ mod links;
 mod live;
 mod member;
 pub mod operators;
+mod painter;
 mod push;
 mod store;
 mod tasks;
@@ -33,6 +34,7 @@ pub use calls::Calls;
 pub use signer::{Signer, Who};
 pub use files::Files;
 pub use member::Member;
+pub use painter::Painter;
 pub use push::{Apns, Fcm, Push, Sent, Service, Way};
 
 pub struct Inner {
@@ -50,6 +52,7 @@ pub struct Inner {
     pub push: Push,
     pub files: Files,
     pub calls: Calls,
+    pub painter: Painter,
     /// ID searches per person in the current minute, against trying many IDs.
     pub searches: Mutex<HashMap<String, (i64, u32)>>,
     /// The same for proofs from the public record of keys, and how many are made at once.
@@ -98,6 +101,7 @@ impl State {
             push,
             files: Files::Off,
             calls: Calls::new(clock::setting),
+            painter: Painter::new(clock::setting),
             searches: Mutex::default(),
             ledger_asks: Mutex::default(),
             ledger_waiting: Mutex::default(),
@@ -122,6 +126,12 @@ impl State {
     /// The same for how calls find their way. Only tests need another one than the settings say.
     pub fn with_calls(mut self, calls: Calls) -> Self {
         Arc::get_mut(&mut self.0).expect("nobody else has it yet").calls = calls;
+        self
+    }
+
+    /// And for who draws stickers.
+    pub fn with_painter(mut self, painter: Painter) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").painter = painter;
         self
     }
 
@@ -179,7 +189,10 @@ pub fn spawn_timer(state: State) {
             {
                 let _busy = state.tasks.begin();
                 look(&state).await;
+                painter::tidy(&state).await;
             }
+            // Also what an earlier run of the server left undone.
+            painter::start(&state).await;
             clock::sleep(Duration::from_secs(10)).await;
         }
     });
@@ -191,8 +204,9 @@ pub async fn wind_up(state: &State) {
     state.tasks.done(Duration::from_secs(4)).await;
 }
 
-/// Deletes the accounts whose time has come, without waiting for the timer.
+/// Deletes the accounts and stickers whose time has come, without waiting for the timer.
 pub async fn close_now(state: &State) -> db::Result<()> {
+    painter::tidy(state).await;
     accounts::close_due(state).await
 }
 

@@ -56,6 +56,14 @@ final class Store {
             if !aiAllowed { queued = [] }
         }
     }
+    /// The same for the AI that draws stickers, which another company runs.
+    var stickerAiAllowed = false {
+        didSet { if let account { UserDefaults.standard.set(stickerAiAllowed, forKey: "stickerAi:\(account)") } }
+    }
+    /// Stickers that I have made, the newest first. Only this device has them.
+    private(set) var stickers: [OwnSticker] = []
+    /// Goes on when its page is closed.
+    let maker = StickerMaker()
 
     enum Doubt: Hashable {
         /// Their key is not the one this device knows. The new list, to accept once they confirm it.
@@ -299,7 +307,9 @@ final class Store {
     }
 
     private func loadConsent() {
-        if let account { aiAllowed = UserDefaults.standard.bool(forKey: "aiAllowed:\(account)") }
+        guard let account else { return }
+        aiAllowed = UserDefaults.standard.bool(forKey: "aiAllowed:\(account)")
+        stickerAiAllowed = UserDefaults.standard.bool(forKey: "stickerAi:\(account)")
     }
 
     /// Takes this device off my list, then forgets everything on it. If my list is in doubt, it
@@ -353,8 +363,8 @@ final class Store {
         Keychain.last = nil
         disconnect()
         leaving(false, account)
-        UserDefaults.standard.removeObject(forKey: "aiAllowed:\(account)")
-        (aiAllowed, wasEnded) = (false, false)
+        for name in ["aiAllowed", "stickerAi"] { UserDefaults.standard.removeObject(forKey: "\(name):\(account)") }
+        (aiAllowed, stickerAiAllowed, wasEnded) = (false, false, false)
         forget()
     }
 
@@ -401,7 +411,8 @@ final class Store {
         (chats, keptPlans, keptTasks, listed, waitingFor, seen) = ([:], [:], [:], [], [:], [:])
         (told, written, namedDesk) = ([:], [:], nil)
         (messages, outgoing, photos, typing, drafts) = ([:], [], [], [:], [:])
-        (replying, jump) = ([:], nil)
+        (replying, jump, stickers) = ([:], nil, [])
+        maker.forget()
         (savedDrafts, shown, hasEarlier) = ([:], [:], [])
     }
 
@@ -1173,6 +1184,8 @@ final class Store {
         ledger = state.ledger
         (savedDrafts, drafts) = (state.drafts, state.drafts.merging(drafts) { $1 })
         outgoing = state.outgoing + lost
+        stickers = (try? vault.stickers()) ?? []
+        maker.restore(talk: try? vault.work(.talk), set: try? vault.work(.set), self)
         if damaged { error = "この端末の控えが壊れていたか、なくなっていました。読めた分だけ残しましたが、これまでの会話、書きかけの文、送れていなかったメッセージに、欠けがあるかもしれません。" }
         if !loaded, let home = state.home.flatMap({ try? JSONDecoder().decode(Home.self, from: Data($0.utf8)) }), home.me.id == account {
             loaded = true
@@ -1495,8 +1508,8 @@ final class Store {
     func unsend(_ message: Message) async {
         await attempt {
             try await self.post("unsend", ["to": message.clientId], in: message.roomId)
-            // Without its key nobody can open the photo any more. The server need not keep it either.
-            if let photo = message.photo { let _: Empty? = try? await API.call("DELETE", "/v1/mls/rooms/\(message.roomId)/files/\(photo.file)", token: self.token) }
+            // Without its key nobody can open the picture any more. The server need not keep it either.
+            if let file = message.file { let _: Empty? = try? await API.call("DELETE", "/v1/mls/rooms/\(message.roomId)/files/\(file)", token: self.token) }
         }
     }
 
@@ -1838,7 +1851,7 @@ final class Store {
                 let isOffline = (error as? APIError)?.status == 0
                 for item in photos where item.id == next.id || isOffline { change(item.id) { $0.held = true } }
                 if !(error is CancellationError), photos.contains(where: { $0.id == next.id }) {
-                    self.error = (error as? APIError)?.text ?? (error as? TalkError)?.localizedDescription ?? "写真を送れませんでした。"
+                    self.error = (error as? APIError)?.text ?? (error as? TalkError)?.localizedDescription ?? (next.title == nil ? "写真を送れませんでした。" : "スタンプを送れませんでした。")
                 }
             }
         }
@@ -1864,9 +1877,60 @@ final class Store {
         let tries = item.tries + [UUID().uuidString]
         change(item.id) { $0.tries = tries }
         await Task.detached { Photos.keep(sealed.sealed, as: sealed.photo.file) }.value
-        try await post("photo", sealed.photo, in: item.roomId, tries: tries)
+        if let title = item.title {
+            struct Own: Encodable { let id = Sticker.own, title: String, picture: Photo }
+            try await post(Sticker.kind, Own(title: title, picture: sealed.photo), in: item.roomId, tries: tries)
+        } else {
+            try await post("photo", sealed.photo, in: item.roomId, tries: tries)
+        }
         photos.removeAll { $0.id == item.id }
     }
+
+    // MARK: Stickers of my own
+
+    private func kept<T>(_ work: (Vault) throws -> T) -> T? {
+        do {
+            guard let vault else { throw KeyError(word: "vault") }
+            return try work(vault)
+        } catch {
+            checkVault()
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    func picture(of sticker: OwnSticker, plain: Bool = false) -> Data? { try? vault?.sticker(sticker.id, plain: plain) }
+
+    /// `plain`: without the words, if that is known.
+    @discardableResult func keep(_ title: String, picture: Data, plain: Data?) -> Bool {
+        kept { vault throws -> Void in try vault.keep(sticker: title, picture: picture, plain: plain); stickers = try vault.stickers() } != nil
+    }
+
+    func drop(_ sticker: OwnSticker) { _ = kept { try $0.drop(sticker: sticker.id); stickers = try $0.stickers() } }
+
+    func send(_ sticker: OwnSticker, to roomId: String) {
+        guard let png = kept({ try $0.sticker(sticker.id, plain: false) }) ?? nil, let picture = Picture(sticker: png) else { return }
+        photos.append(SendingPhoto(roomId: roomId, picture: picture, title: sticker.title))
+        Task { await sendPhotos() }
+    }
+
+    /// One that I sent, perhaps with another phone.
+    func keep(_ message: Message) async {
+        guard let drawn = message.drawn else { return }
+        await attempt {
+            let png = try await Photos.jpeg(drawn.picture, room: message.roomId, token: self.token)
+            if Drawing.decode(png) != nil { self.keep(drawn.title, picture: png, plain: nil) }
+        }
+    }
+
+    func aboutStickers() async throws -> StickerMaker.About { try await API.call("GET", "/v1/stickers", token: token) }
+    /// When it makes sense to hear of them. Only once.
+    func askToNotify() async { if await Reminders.askOnce() { await registerPush() } }
+    @discardableResult func keep(_ work: Vault.StickerWork, _ text: String?) -> Bool { kept { vault throws -> Void in try vault.keep(work, text) } != nil }
+    func order(_ order: StickerSet.Asked) async throws { _ = try await API.fetch("/v1/stickers/sets", token: token, for: order) }
+    func progress(of id: String) async throws -> StickerSet.Progress { try await API.call("GET", "/v1/stickers/sets/\(id)", token: token) }
+    func fetchSticker(_ n: Int, of id: String) async throws -> Data { try await API.fetch("/v1/stickers/sets/\(id)/\(n)", token: token) }
+    func clearSet(_ id: String) async throws { let _: Empty = try await API.call("DELETE", "/v1/stickers/sets/\(id)", token: token) }
 
     // MARK: The AI
 
@@ -2159,7 +2223,7 @@ final class Store {
         switch message.kind {
         case "": return message.body
         case "photo": return "写真"
-        case Sticker.kind: return message.sticker.map(Sticker.words) ?? "スタンプ"
+        case Sticker.kind: return message.stickerWords
         case "unsent": return "\(who)がメッセージの送信を取り消しました"
         case "call": return message.call?.text(mine: message.senderId == me?.id) ?? "通話"
         case "shown":

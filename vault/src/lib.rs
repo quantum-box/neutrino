@@ -165,6 +165,7 @@ impl Vault {
         }
         tx.execute_batch(history::TABLES)?;
         tx.execute_batch(resend::TABLES)?;
+        tx.execute_batch(stickers::TABLES)?;
         tx.execute_batch("CREATE INDEX IF NOT EXISTS opened_unsend ON opened(room) WHERE kind = 'unsend'")?;
         // For a while, on test devices only, this had no `id`.
         if tx.table_exists(None, "ledger_faults")? && !tx.column_exists(None, "ledger_faults", "id")? {
@@ -246,6 +247,9 @@ impl Vault {
             })?;
         }
         rescue(broken, key, "drafts", "room, text", |row| tx.execute("INSERT OR IGNORE INTO drafts (room, text) VALUES (?, ?)", row))?;
+        rescue(broken, key, "stickers", "id, title, picture, plain, at", |row| {
+            tx.execute("INSERT OR IGNORE INTO stickers (id, title, picture, plain, at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE typeof(?1) = 'text' AND typeof(?2) = 'text' AND typeof(?3) = 'blob' AND typeof(?5) = 'integer'", row)
+        })?;
         rescue(broken, key, "opened", "room, seq, id, sender, text, missing, kind, origin, at", |row| {
             tx.execute("INSERT OR IGNORE INTO opened (room, seq, id, sender, text, missing, kind, origin, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
         })?;
@@ -391,7 +395,9 @@ impl Vault {
                 let again: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM wanted WHERE room = ? AND seq = ? AND state = 1)", params![room, seq], |r| r.get(0))?;
                 Ok(json!({
                     "hole": hole, "again": again, "seq": seq, "room_id": room, "sender_id": whole(sender)?, "client_id": whole(id)?, "body": whole(text)?,
-                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo, "sticker": sticker.map(|s| s.id), "call": call, "reply": reply,
+                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo, "sticker": sticker.as_ref().map(|s| &s.id),
+                    // One that somebody has made: the words on it, and where its picture is.
+                    "drawn": sticker.as_ref().and_then(|s| s.picture.as_ref().map(|p| json!({ "title": s.title.as_deref().unwrap_or_default(), "picture": p }))), "call": call, "reply": reply,
                 }))
             })
             .collect()

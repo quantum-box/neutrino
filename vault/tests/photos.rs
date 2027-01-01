@@ -57,4 +57,7 @@ fn the_app_gets_the_same_back() {
     let opened = call(json!({ "path": "", "op": "open_photo", "photo": sealed["photo"], "sealed": sealed["sealed"] }));
     assert_eq!(opened, json!({ "jpeg": "/9j/AAEC" }));
     assert!(call(json!({ "path": "", "op": "open_photo", "photo": sealed["photo"], "sealed": "AAAA" }))["error"].is_string());
+    // A sticker goes the same way.
+    let sealed = call(json!({ "path": "", "op": "seal_photo", "jpeg": "iVBORw0KGgo=", "w": 3, "h": 4 }));
+    assert_eq!(call(json!({ "path": "", "op": "open_photo", "photo": sealed["photo"], "sealed": sealed["sealed"] })), json!({ "jpeg": "iVBORw0KGgo=" }));
 }

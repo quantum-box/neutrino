@@ -66,7 +66,7 @@ class Glance(private val session: Session) {
             if (message == null || room == null || message.seq != note.n || message.senderId in home.doubtful.orEmpty() || room.id in home.doubtful.orEmpty()) return Answer.Nothing
             val isGroup = room.kind == "group"
             val sender = (home.friends + room.members + if (isGroup) home.seen.orEmpty() else emptyList()).firstOrNull { it.id == message.senderId } ?: return Answer.Nothing
-            var body = message.card?.let { (if (it.isPlan) "予定: " else "投票: ") + it.title } ?: if (message.photo != null) "写真" else message.sticker?.let { Sticker.words(it) } ?: message.call?.text(false) ?: message.body
+            var body = message.card?.let { (if (it.isPlan) "予定: " else "投票: ") + it.title } ?: if (message.photo != null) "写真" else message.sticker?.let { message.stickerWords } ?: message.call?.text(false) ?: message.body
             if (body.isEmpty()) return Answer.Nothing
             // The server can hold a notification back, so an old message must not look like a new one.
             if (now - message.createdAt > 3_600_000) body = "（${message.createdAt.day} ${message.createdAt.clock}）$body"

@@ -36,6 +36,8 @@ import kotlinx.serialization.Serializable
     val photo: Photo? = null,
     /** Which one it is. This app may not have it yet. */
     val sticker: String? = null,
+    /** With [Sticker.OWN]: one that somebody has made. */
+    val drawn: Drawn? = null,
     /** What it answers, as this device knows it. */
     val reply: Reply? = null,
     val reactions: List<Reaction> = emptyList(),
@@ -46,14 +48,21 @@ import kotlinx.serialization.Serializable
     /** Someone's contribution, not just something that happened. */
     val isSaid: Boolean get() = isText || card != null || answer != null || photo != null || sticker != null || call != null
     /** What it says, in words alone. */
-    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (sticker != null) "（${Sticker.words(sticker)}）" else if (call != null) "（${call.name}）" else body
+    val words: String get() = card?.let { c -> (listOf(c.title) + c.options.map { "・${it.text}" }).joinToString("\n") } ?: if (photo != null) "（写真）" else if (sticker != null) "（$stickerWords）" else if (call != null) "（${call.name}）" else body
+
+    /** With [sticker], what it is called where only words can go. */
+    val stickerWords: String get() = Sticker.words(sticker ?: "", drawn?.title)
+    /** The file at the server that goes with it. */
+    val file: String? get() = photo?.file ?: drawn?.picture?.file
+    /** [title]: the words on it. May be empty. */
+    @Serializable data class Drawn(val title: String, val picture: Photo)
 
     /** [of] said it. [seq]: its place here, if this device has it. */
-    @Serializable data class Reply(val to: String, val of: String, val seq: Long? = null, val kind: String, val body: String) {
+    @Serializable data class Reply(val to: String, val of: String, val seq: Long? = null, val kind: String, val body: String, /** The words on a sticker that somebody has made. */ val title: String? = null) {
         val words: String get() = when (kind) {
             "" -> body
             "photo" -> "写真"
-            Sticker.KIND -> Sticker.words(body)
+            Sticker.KIND -> Sticker.words(body, title)
             "poll" -> "投票：$body"
             "plan" -> "予定：$body"
             "unsent" -> "取り消されたメッセージ"
@@ -63,7 +72,7 @@ import kotlinx.serialization.Serializable
     @Serializable data class Reaction(val emoji: String, val who: List<String>)
 
     /** The same for a reply that is still being written. */
-    fun quoted(): Reply = Reply(clientId, senderId, seq, if (photo != null) "photo" else if (sticker != null) Sticker.KIND else "", sticker ?: body)
+    fun quoted(): Reply = Reply(clientId, senderId, seq, if (photo != null) "photo" else if (sticker != null) Sticker.KIND else "", sticker ?: body, drawn?.title)
     /** A poll or a plan is cancelled instead. */
     val canBeUnsent: Boolean get() = isText || photo != null || sticker != null
 

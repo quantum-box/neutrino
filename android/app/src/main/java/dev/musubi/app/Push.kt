@@ -33,6 +33,7 @@ import kotlinx.serialization.Serializable
 object Push {
     private const val CHANNEL = "messages"
     private const val WARNINGS = "account"
+    private const val STICKERS = "stickers"
     private const val MESSAGE = "message:"
     private const val WARNING = "warning:"
     /** Where Google reaches this app. */
@@ -84,6 +85,7 @@ object Push {
     fun forget() {
         for (shown in shown()) notices.cancel(shown.tag, shown.id)
         notices.activeNotifications.filter { it.tag?.startsWith(WARNING) == true }.forEach { notices.cancel(it.tag, it.id) }
+        forgetStickers()
         Secrets.forgetNoteKey()
         // The server may not have heard of it.
         if (hasGoogle && Place.settings.getString(ID, null) != null) maybe { FirebaseMessaging.getInstance().unregister() }
@@ -110,6 +112,8 @@ object Push {
         val session = try { Secrets.certainSession() } catch (_: KeyError) { return add("", Line(0, came = now()), null) }
         if (session?.active != true) return
         data["warning"]?.let { return warn(it) }
+        // On screen it finds out by itself: see StickerMaker and StickerSet.
+        data["stickers"]?.let { if (!Calls.isVisible) stickers(it, data["made"] != "0"); return }
         val note = maybe { Secrets.noteKey() }?.let { Note.open(data["m"] ?: "", it) } ?: return add("", Line(0, came = now()), null)
         when (note.kind) {
             Note.Kind.Read -> keepOnly { room, line -> room != note.room || line.n > note.n }
@@ -227,6 +231,16 @@ object Push {
         }
         notices.notify(MESSAGE + room, 0, made.build())
     }
+
+    /** [order]: what was asked for, so that a tap opens the right page. */
+    fun stickers(order: String, isMade: Boolean) {
+        if (!mayShow()) return
+        notices.createNotificationChannel(NotificationChannel(STICKERS, "スタンプ", NotificationManager.IMPORTANCE_DEFAULT))
+        notices.notify(STICKERS, 0, NotificationCompat.Builder(context, STICKERS).setSmallIcon(R.drawable.notice).setAutoCancel(true).setOnlyAlertOnce(true)
+            .setContentTitle(if (isMade) "スタンプができました" else "スタンプを描けませんでした").setContentText(if (isMade) "押すと見られます。" else "押すと、もう一度試せます。")
+            .setContentIntent(open(Uri.fromParts("stickers", order, null), null)).build())
+    }
+    fun forgetStickers() = notices.cancel(STICKERS, 0)
 
     /** The words are this app's own. Only which of them, the server says. */
     private fun warn(name: String) {

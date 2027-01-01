@@ -54,8 +54,8 @@ impl Files {
         Ok(Self::Folder(at))
     }
 
-    /// `name` was checked by `is_name`.
-    async fn put(&self, name: &str, bytes: Bytes) -> io::Result<()> {
+    /// `name` was checked by `is_name`, or is one of painter.rs, which looks like none of these.
+    pub async fn put(&self, name: &str, bytes: Bytes) -> io::Result<()> {
         match self {
             Self::Off => Err(io::ErrorKind::Unsupported.into()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -80,7 +80,7 @@ impl Files {
         }
     }
 
-    async fn get(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+    pub async fn get(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         match self {
             Self::Off => Err(io::ErrorKind::Unsupported.into()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -137,7 +137,7 @@ fn at_cloudflare(error: worker::Error) -> io::Error {
 }
 
 /// Chosen at random by the device, so nobody can guess it.
-fn is_name(file: &str) -> bool {
+pub fn is_name(file: &str) -> bool {
     file.len() == 32 && file.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 

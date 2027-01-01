@@ -28,9 +28,17 @@ struct Sticker: Codable, Hashable, Identifiable, Sendable {
     ]
 
     static func known(_ id: String) -> Sticker? { all.first { $0.id == id } }
-    /// The other person may have a newer app with more of them.
-    static func words(_ id: String) -> String { "スタンプ" + (known(id).map { "：\($0.title)" } ?? "") }
+    /// The id of all that somebody has made.
+    static let own = "own"
+    /// The other person may have a newer app with more of them. `title`: on one that somebody has made.
+    static func words(_ id: String, title: String? = nil) -> String {
+        let said = title ?? known(id)?.title ?? ""
+        return said.isEmpty ? "スタンプ" : "スタンプ：\(said)"
+    }
 
     var body: String { #"{"id":"\#(id)"}"# }
     static func id(in body: String) -> String? { (try? JSONDecoder().decode([String: String].self, from: Data(body.utf8)))?["id"] }
 }
+
+/// One that I have made. Its picture is in the vault. `title`: the words on it. May be empty.
+struct OwnSticker: Codable, Hashable, Identifiable, Sendable { let id: String, title: String }
