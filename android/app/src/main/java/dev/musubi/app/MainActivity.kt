@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.core.content.getSystemService
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,6 +61,7 @@ sealed interface Screen {
     /** Who is there, their names and what can be done about them. */
     data class ChatInfo(val room: String) : Screen
     data object AddFriend : Screen
+    data class Stickers(/** What was asked for. */ val order: String) : Screen
     data class ShowInvite(val code: Invite.Code) : Screen
     data object NewGroup : Screen
     data object Account : Screen
@@ -137,6 +141,7 @@ class MainActivity : ComponentActivity() {
     private fun take(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         if (intent.scheme == "call") return CallService.opened(intent)
+        if (intent.scheme == "stickers") { openedStickers = intent.data?.schemeSpecificPart; return }
         // Any app can send one, also with something in it that cannot be read.
         if (intent.scheme == "reminder" || intent.scheme == "message") maybe { intent.getStringExtra("room") }?.let { Reminders.opened = it }
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { link ->
@@ -161,6 +166,8 @@ class MainActivity : ComponentActivity() {
             private set
         /** The invite that opened the app, until there is a store to take it. */
         var opened: Invite.Code? by mutableStateOf(null)
+        /** The order whose notice was tapped. */
+        var openedStickers: String? by mutableStateOf(null)
         /** The same for a device or a bot. */
         var openedCode: OpenedCode? by mutableStateOf(null)
     }
@@ -212,6 +219,7 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         nav.home(); nav.tab = Nav.Tab.Talk; nav.open(screen)
         MainActivity.openedCode = null
     }
+    LaunchedEffect(MainActivity.openedStickers) { MainActivity.openedStickers?.let { nav.home(); nav.tab = Nav.Tab.Talk; nav.open(Screen.Stickers(it)); MainActivity.openedStickers = null } }
     LaunchedEffect(Reminders.opened) {
         val room = Reminders.opened ?: return@LaunchedEffect
         if (room.isEmpty()) { nav.home(); nav.tab = Nav.Tab.Plans } else nav.openChat(room)
@@ -248,6 +256,13 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         is Screen.ChatInfo -> store.room(top.room)?.let { ChatInfoScreen(it) } ?: Gone(nav)
         Screen.AddFriend -> AddFriendScreen()
         is Screen.ShowInvite -> InviteScreen(top.code)
+        is Screen.Stickers -> {
+            val maker = store.maker
+            val set = maker.set
+            if (maker.isTalk(top.order) || set == null && maker.turns.isNotEmpty()) StickerTalkScreen(nav::back)
+            else if (set != null) Page("8枚セット", nav::back) { StickerSetPage(set, Modifier.padding(it).fillMaxSize()) { nav.back() } }
+            else Gone(nav)
+        }
         Screen.NewGroup -> NewGroupScreen()
         Screen.Account -> AccountScreen()
         is Screen.AddDevice -> AddDeviceScreen(top.key)

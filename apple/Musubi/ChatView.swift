@@ -189,7 +189,7 @@ struct ChatView: View {
                 switch sheet {
                 case .members: MembersView(room: store.room(room.id) ?? room, open: open)
                 case .report: ReportView(room: room)
-                case .stickers: StickerPicker { store.send($0, to: room.id) }
+                case .stickers: StickerPicker(room: room.id)
                 case .assist(let what): AssistSheet(what: what, room: room) { text.wrappedValue += (trimmed.isEmpty ? "" : "\n") + $0 }
                 case .poll(let title): PollSheet(room: room.id, title: title)
                 case .plan(let title): PlanSheet(room: room.id, card: nil, title: title)
@@ -319,6 +319,8 @@ struct ChatView: View {
             AnswerView(answer: answer, request: request(of: message, answer), isSettled: messages.contains { $0.answer?.to == answer.to && $0.answer?.wantsChat == false }, open: open)
         } else if let photo = message.photo {
             PhotoBubble(message: message, photo: photo, mine: mine) { opened = message }.contextMenu { menu(message, mine: mine) }
+        } else if let drawn = message.drawn {
+            DrawnBubble(message: message, drawn: drawn, mine: mine).contextMenu { menu(message, mine: mine) }
         } else if let sticker = message.sticker {
             StickerBubble(message: message, id: sticker, mine: mine).contextMenu { menu(message, mine: mine) }
         } else if let call = message.call {
@@ -363,6 +365,8 @@ struct ChatView: View {
             if message.photo != nil { Button("開く", systemImage: "photo") { opened = message } }
             if canPost { Button("返信", systemImage: "arrowshape.turn.up.left") { store.replying[room.id] = message } }
             if message.isText { Button("コピー", systemImage: "doc.on.doc") { copyText(message.body) } }
+            // It may be from another phone, or from before this one.
+            if mine, message.drawn != nil { Button("自分のスタンプに加える", systemImage: "face.smiling") { Task { await store.keep(message) } } }
             if canPost, message.isText {
                 Button("投票にする", systemImage: "chart.bar") { sheet = .poll(message.body) }
                 Button("予定にする", systemImage: "calendar") { sheet = .plan(message.body) }
@@ -590,14 +594,22 @@ private struct QuotePicture: View {
     let reply: Message.Reply, roomId: String
     @State private var image: CGImage?
 
-    private var photo: Photo? {
-        reply.kind == "photo" ? store.messages[roomId]?.first { $0.clientId == reply.to && $0.senderId == reply.of }?.photo : nil
+    private var about: Message? {
+        guard reply.kind == "photo" || reply.kind == Sticker.kind && reply.body == Sticker.own else { return nil }
+        return store.messages[roomId]?.first { $0.clientId == reply.to && $0.senderId == reply.of }
     }
 
     var body: some View {
         if reply.kind == Sticker.kind, Sticker.known(reply.body) != nil {
             Image("Stickers/\(reply.body)").resizable().scaledToFit().frame(width: 40, height: 40).accessibilityHidden(true)
-        } else if let photo {
+        } else if let picture = about?.drawn?.picture {
+            Color.clear
+                .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() } }
+                .frame(width: 40, height: 40).accessibilityHidden(true)
+                .task(id: "\(picture.file):\(store.online)") {
+                    if let found = try? await Photos.sticker(picture, room: roomId, token: store.token) { image = found }
+                }
+        } else if let photo = about?.photo {
             // It keeps its place while the photo loads.
             Color.received
                 .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }

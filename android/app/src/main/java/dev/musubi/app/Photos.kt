@@ -87,17 +87,20 @@ class Picture private constructor(val jpeg: ByteArray, val width: Int, val heigh
         private const val MOST_BYTES = (4 shl 20) - (64 shl 10) - 4
 
         /** Where and when it was taken, and with what, stays behind: only the pixels are taken over. `null` if it cannot be read. */
-        suspend fun from(context: Context, uri: Uri): Picture? = withContext(Dispatchers.IO) {
+        suspend fun from(context: Context, uri: Uri, longest: Int = LONGEST_SIDE, most: Int = MOST_BYTES): Picture? = withContext(Dispatchers.IO) {
             try {
-                val image = decode(ImageDecoder.createSource(context.contentResolver, uri), LONGEST_SIDE)
+                val image = decode(ImageDecoder.createSource(context.contentResolver, uri), longest)
                 try {
                     listOf(80, 60, 40, 20).firstNotNullOfOrNull { quality ->
                         val out = ByteArrayOutputStream()
-                        if (image.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= MOST_BYTES) Picture(out.toByteArray(), image.width, image.height) else null
+                        if (image.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= most) Picture(out.toByteArray(), image.width, image.height) else null
                     }
                 } finally { image.recycle() }
             } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
         }
+
+        /** One that this app has made itself. */
+        fun sticker(png: ByteArray): Picture? = Drawing.decode(png)?.let { Picture(png, it.width, it.height) }
 
         /** Never larger in memory than asked for, whatever the file says about itself. */
         internal fun decode(source: ImageDecoder.Source, longest: Int): Bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -113,7 +116,7 @@ class Picture private constructor(val jpeg: ByteArray, val width: Int, val heigh
 
 /** A photo on its way out. Only in memory: one that is not out when the app ends has to be chosen again. */
 data class SendingPhoto(
-    val roomId: String, val picture: Picture, val id: String = UUID.randomUUID().toString(),
+    val roomId: String, val picture: Picture, /** Of a sticker. */ val title: String? = null, val id: String = UUID.randomUUID().toString(),
     /** Sealed once, so that trying again does not leave a second file at the server. */
     val sealed: Vault.Sealed? = null, val isAtServer: Boolean = false,
     /** The ids under which its message was tried. */
@@ -146,6 +149,14 @@ object Photos {
         shown.get(key)?.let { return it }
         val image = decode(jpeg(photo, room, token), longest) ?: throw broken
         shown.put(key, image)
+        return image
+    }
+
+    suspend fun sticker(picture: Photo, room: String, token: String?): Bitmap {
+        shown.get(picture.file)?.let { return it }
+        val png = jpeg(picture, room, token)
+        val image = withContext(Dispatchers.Default) { Drawing.decode(png) } ?: throw broken
+        shown.put(picture.file, image)
         return image
     }
 
@@ -212,10 +223,11 @@ private fun size(width: Int, height: Int): DpSize {
     val store = LocalStore.current
     var image: ImageBitmap? by remember(item.id) { mutableStateOf(null) }
     var menu by remember { mutableStateOf(false) }
-    LaunchedEffect(item.id) { image = Photos.decode(item.picture.jpeg, 800)?.asImageBitmap() }
+    val what = if (item.title == null) "写真" else "スタンプ"
+    LaunchedEffect(item.id) { image = (if (item.title == null) Photos.decode(item.picture.jpeg, 800) else withContext(Dispatchers.Default) { Drawing.decode(item.picture.jpeg) })?.asImageBitmap() }
     Column(Modifier.fillMaxWidth().padding(start = 48.dp, top = 2.dp), Arrangement.spacedBy(4.dp), Alignment.End) {
-        Box(Modifier.size(size(item.picture.width, item.picture.height)).clip(RoundedCornerShape(18.dp)).background(LocalColors.current.received)
-            .clearAndSetSemantics { contentDescription = if (item.held) "写真" else "写真を送信しています" }, Alignment.Center) {
+        Box((if (item.title != null) Modifier.size(150.dp) else Modifier.size(size(item.picture.width, item.picture.height)).clip(RoundedCornerShape(18.dp)).background(LocalColors.current.received))
+            .clearAndSetSemantics { contentDescription = if (item.held) what else "${what}を送信しています" }, Alignment.Center) {
             image?.let { Image(it, null, Modifier.fillMaxSize().alpha(0.6f), contentScale = ContentScale.Crop) }
             if (!item.held) CircularProgressIndicator(Modifier.size(28.dp))
         }

@@ -2,22 +2,31 @@
 //! Object that holds all the data and all live connections, so everything still happens in one
 //! place and in one order. The operators' pages are not served here: they must not be on the
 //! address that the apps use.
-use std::{cell::RefCell, collections::HashMap, net::{IpAddr, Ipv6Addr}, time::Duration};
+use std::{cell::RefCell, collections::HashMap, net::{IpAddr, Ipv6Addr}, rc::Rc, time::Duration};
 
 use tokio::sync::OnceCell;
 use tower_service::Service;
 use tracing_subscriber::fmt::MakeWriter;
 use worker::{wasm_bindgen, console_log, durable_object, event, Context, DurableObject, Env, HttpRequest, Request, Response, Result};
 
-use crate::{accounts, app, db::Conn, google, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
+use crate::{accounts, app, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
+    static STORAGE: RefCell<Option<Rc<worker::Storage>>> = const { RefCell::new(None) };
 }
 
 /// Secrets and plain variables look the same from here.
 pub fn setting(name: &str) -> Option<String> {
     ENV.with_borrow(|env| env.as_ref()?.var(name).ok().map(|v| v.to_string()))
+}
+
+/// Has `alarm` run in a moment, or as soon as the one that is running has ended.
+pub async fn wake() {
+    let Some(storage) = STORAGE.with_borrow(Clone::clone) else { return };
+    if let Err(error) = storage.set_alarm(Duration::from_millis(100)).await {
+        tracing::error!(%error, "the alarm");
+    }
 }
 
 struct Console(Vec<u8>);
@@ -141,6 +150,10 @@ async fn fetch(request: Request, env: Env, _: Context) -> Result<Response> {
 
 /// How often it looks for accounts whose time has come, also while nobody uses it.
 const LOOK: Duration = Duration::from_secs(10 * 60);
+/// The same while there is something to draw, in case the server stops in the middle.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// An alarm may take 15 minutes. After this it begins no other picture.
+const DRAWS: Duration = Duration::from_secs(8 * 60);
 
 #[durable_object]
 pub struct Server {
@@ -162,9 +175,14 @@ impl Server {
         let signers = Signer::all(crate::clock::setting);
         let push = way().map_err(wrong)?;
         let state = State::on(Conn::new(self.object.storage()), ai, sms, signers, Push::new(push)).await.map_err(|e| wrong(e.into()))?.with_files(files());
+        STORAGE.set(Some(Rc::new(self.object.storage())));
         // The first look is soon. Each one arranges the next.
         if self.object.storage().get_alarm().await?.is_none() {
             self.object.storage().set_alarm(Duration::from_secs(1)).await?;
+        }
+        // It was drawing when it stopped.
+        if painter::is_waiting(&state).await {
+            wake().await;
         }
         Ok(state)
     }
@@ -224,8 +242,18 @@ impl DurableObject for Server {
     async fn alarm(&self) -> Result<Response> {
         // First the next one, so that no mistake here can end them.
         self.object.storage().set_alarm(LOOK).await?;
-        if let Err(error) = accounts::close_due(self.state().await?).await {
+        let state = self.state().await?;
+        if let Err(error) = accounts::close_due(state).await {
             tracing::error!(%error, "closing accounts failed");
+        }
+        painter::tidy(state).await;
+        // Only in here does Cloudflare keep the server going while nobody is connected.
+        if painter::is_waiting(state).await {
+            self.object.storage().set_alarm(LOOK_AGAIN).await?;
+            painter::work(state, DRAWS).await;
+            if painter::is_waiting(state).await {
+                wake().await;
+            }
         }
         Response::empty()
     }

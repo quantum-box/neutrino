@@ -220,6 +220,32 @@ fn a_sticker_is_said_like_anything_else() {
     assert_eq!((&seen["last"]["sticker"], &seen["last"]["body"], &seen["unread"]), (&json!("thanks"), &json!(""), &json!(2)));
 }
 
+/// One that somebody has made brings the words on it, and where its picture is.
+#[test]
+fn a_sticker_of_my_own_says_where_its_picture_is() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let with = hana.direct.get(&room).cloned();
+    let picture = json!({ "file": "0123456789abcdef0123456789abcdef", "key": "00".repeat(32), "hash": "11".repeat(32), "w": 512, "h": 480 });
+    let own = |title: &str, picture: &serde_json::Value| json!({ "id": "own", "title": title, "picture": picture }).to_string();
+    hana.talk().send("1", &room, with.as_deref(), "sticker", &own("ねむい", &picture)).unwrap();
+    let mut large = picture.clone();
+    large["w"] = json!(5000);
+    for bad in [r#"{"id":"own"}"#.to_string(), own("ねむい", &large), own(&"あ".repeat(21), &picture)] {
+        assert!(hana.talk().send("2", &room, with.as_deref(), "sticker", &bad).is_err(), "{bad}");
+    }
+    assert!(taro.sync().is_none());
+    let last = taro.room(&room)["last"].clone();
+    assert_eq!((&last["sticker"], &last["drawn"], &last["body"]), (&json!("own"), &json!({ "title": "ねむい", "picture": picture }), &json!("")));
+    let about = json!({ "to": last["client_id"], "of": last["sender_id"], "text": "かわいい" }).to_string();
+    let with = taro.direct.get(&room).cloned();
+    taro.talk().send("3", &room, with.as_deref(), "reply", &about).unwrap();
+    hana.sync();
+    let quote = &hana.room(&room)["last"]["reply"];
+    assert_eq!((&quote["kind"], &quote["body"], &quote["title"]), (&json!("sticker"), &json!("own"), &json!("ねむい")));
+}
+
 /// Everywhere but in what it is about, a reply is a text. The words it answers are never the sender's to choose.
 #[test]
 fn a_reply_shows_what_it_is_about_as_this_device_knows_it() {

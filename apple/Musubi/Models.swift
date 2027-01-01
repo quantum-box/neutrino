@@ -36,6 +36,8 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     let photo: Photo?
     /// Which one it is. This app may not have it yet.
     let sticker: String?
+    /// With `Sticker.own`: one that somebody has made.
+    let drawn: Drawn?
     /// What it answers, as this device knows it.
     let reply: Reply?
     let reactions: [Reaction]
@@ -48,20 +50,29 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     /// What it says, in words alone.
     var words: String {
         if photo != nil { return "（写真）" }
-        if let sticker { return "（\(Sticker.words(sticker))）" }
+        if sticker != nil { return "（\(stickerWords)）" }
         if let call { return "（\(call.name)）" }
         guard let card else { return body }
         return ([card.title] + card.options.map { "・\($0.text)" }).joined(separator: "\n")
     }
 
+    /// With `sticker`, what it is called where only words can go.
+    var stickerWords: String { Sticker.words(sticker ?? "", title: drawn?.title) }
+    /// The file at the server that goes with it.
+    var file: String? { photo?.file ?? drawn?.picture.file }
+    /// `title`: the words on it. May be empty.
+    struct Drawn: Codable, Hashable, Sendable { let title: String, picture: Photo }
+
     /// `of` said it. `seq`: its place here, if this device has it.
     struct Reply: Codable, Hashable, Sendable {
         let to: String, of: String, seq: Int64?, kind: String, body: String
+        /// The words on a sticker that somebody has made.
+        var title: String?
         var words: String {
             switch kind {
             case "": body
             case "photo": "写真"
-            case Sticker.kind: Sticker.words(body)
+            case Sticker.kind: Sticker.words(body, title: title)
             case "poll": "投票：\(body)"
             case "plan": "予定：\(body)"
             case "unsent": "取り消されたメッセージ"
@@ -72,7 +83,7 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     struct Reaction: Codable, Hashable, Sendable { let emoji: String, who: [String] }
 
     /// The same for a reply that is still being written.
-    var quoted: Reply { Reply(to: clientId, of: senderId, seq: seq, kind: photo != nil ? "photo" : sticker != nil ? Sticker.kind : "", body: sticker ?? body) }
+    var quoted: Reply { Reply(to: clientId, of: senderId, seq: seq, kind: photo != nil ? "photo" : sticker != nil ? Sticker.kind : "", body: sticker ?? body, title: drawn?.title) }
     /// A poll or a plan is cancelled instead.
     var canBeUnsent: Bool { isText || photo != nil || sticker != nil }
 
@@ -121,6 +132,7 @@ extension Message {
         answer = try c.decodeIfPresent(Answer.self, forKey: .answer)
         photo = try c.decodeIfPresent(Photo.self, forKey: .photo)
         sticker = try c.decodeIfPresent(String.self, forKey: .sticker)
+        drawn = try c.decodeIfPresent(Drawn.self, forKey: .drawn)
         reply = try c.decodeIfPresent(Reply.self, forKey: .reply)
         reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
         call = try c.decodeIfPresent(CallLine.self, forKey: .call)
@@ -368,7 +380,7 @@ struct Outgoing: Codable, Identifiable, Hashable, Sendable {
     var sticker: String? { kind == Sticker.kind ? Sticker.id(in: body) : nil }
     var reply: NewReply? { kind == NewReply.kind ? try? JSONDecoder().decode(NewReply.self, from: Data(body.utf8)) : nil }
     /// What it says, in words alone.
-    var words: String { reply?.text ?? sticker.map(Sticker.words) ?? body }
+    var words: String { reply?.text ?? sticker.map { Sticker.words($0) } ?? body }
 
     /// "On my way" must not arrive hours later. After an hour I decide again.
     var isOld: Bool { Date.now.timeIntervalSince1970 * 1000 - Double(createdAt) > 3600 * 1000 }

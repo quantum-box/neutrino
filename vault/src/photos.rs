@@ -55,9 +55,14 @@ fn is_jpeg(data: &[u8]) -> bool {
     data.starts_with(&[0xff, 0xd8, 0xff])
 }
 
-/// The message for the chat, and the file for the server.
+/// Only for stickers, which can be seen through. The apps take none for a photo.
+pub(crate) fn is_png(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// The message for the chat, and the file for the server. `jpeg` is a PNG for a sticker.
 pub fn seal(jpeg: &[u8], w: i64, h: i64) -> Result<(Photo, Vec<u8>)> {
-    if !is_jpeg(jpeg) || jpeg.len() > MOST {
+    if !(is_jpeg(jpeg) || is_png(jpeg)) || jpeg.len() > MOST {
         return Err(Trouble::NotAllowed("not a photo that can be sent").into());
     }
     let (mut name, mut key) = ([0; 16], Zeroizing::new([0; 32]));
@@ -82,6 +87,6 @@ pub fn open(photo: &Photo, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let key = photo.key[..].try_into().map_err(|_| wrong())?;
     let data = Zeroizing::new(open_with(key, &about(&photo.file), sealed).map_err(|_| wrong())?);
     let (len, rest) = data.split_first_chunk::<4>().ok_or_else(wrong)?;
-    let jpeg = rest.get(..u32::from_be_bytes(*len) as usize).filter(|j| is_jpeg(j)).ok_or_else(wrong)?;
+    let jpeg = rest.get(..u32::from_be_bytes(*len) as usize).filter(|j| is_jpeg(j) || is_png(j)).ok_or_else(wrong)?;
     Ok(Zeroizing::new(jpeg.to_vec()))
 }
