@@ -33,9 +33,13 @@ final class Store {
     /// Who is typing, by room, with the time it stops being shown.
     private(set) var typing: [String: (user: String, until: Date)] = [:]
     private(set) var online = true
+    /// Since when there has been no connection, if there is none now.
+    private(set) var brokenAt = Date.now
     var error: String?
     /// The invite link that opened the app, kept through sign-up until it is shown.
     var openedInvite: Invite.Code?
+    /// The same for a device or a bot, but only while signed in.
+    var openedCode: OpenedCode?
 
     private(set) var keys: MyKeys?
     /// My own list, once its signatures were checked. The names and dates in `keys` are only the server's word.
@@ -100,6 +104,11 @@ final class Store {
     private(set) var ledger: Talk.Ledger?
     /// Everything there is comes in for the first time.
     private(set) var catchingUp = false
+    /// What I am writing an answer to, by room.
+    var replying: [String: Message] = [:]
+    /// What a chat should show as soon as it is open.
+    struct Jump: Equatable { let room: String, seq: Int64 }
+    var jump: Jump?
     /// My other devices, after I came back with the code: any of them may be lost.
     private(set) var oldDevices: [MyKeys.Device] = []
 
@@ -296,6 +305,7 @@ final class Store {
     /// Takes this device off my list, then forgets everything on it. If my list is in doubt, it
     /// can only end the sign-in.
     func signOut() async throws {
+        Calls.shared.hang()
         guard let account else { return }
         if Keychain.start(for: account) != nil {
             // My new beginning may have taken effect unnoticed. Then its code must be shown first.
@@ -368,6 +378,7 @@ final class Store {
     }
 
     private func close() {
+        Calls.shared.reset()
         saving?.cancel()
         retrying?.cancel()
         looking.task?.cancel()
@@ -390,6 +401,7 @@ final class Store {
         (chats, keptPlans, keptTasks, listed, waitingFor, seen) = ([:], [:], [:], [], [:], [:])
         (told, written, namedDesk) = ([:], [:], nil)
         (messages, outgoing, photos, typing, drafts) = ([:], [], [], [:], [:])
+        (replying, jump) = ([:], nil)
         (savedDrafts, shown, hasEarlier) = ([:], [:], [])
     }
 
@@ -972,7 +984,7 @@ final class Store {
     func stayConnected() async {
         var wait = 1.0
         // Nothing goes out before this has looked at what has arrived.
-        online = false
+        (online, brokenAt) = (false, .now)
         // What came with notifications is here already, also without a connection.
         if synced, talk?.isStopped == false { try? await reload() }
         while !Task.isCancelled, let token {
@@ -1019,7 +1031,10 @@ final class Store {
                 task.cancel()
             }
             // Another run may have taken over already.
-            if socket === task { online = false }
+            if socket === task {
+                if online { brokenAt = .now }
+                online = false
+            }
             if Task.isCancelled || self.token == nil { break }
             try? await Task.sleep(for: .seconds(wait))
             wait = min(wait * 2, 20)
@@ -1227,13 +1242,21 @@ final class Store {
         guard let page = try? vault.page(roomId, limit: shown[roomId] ?? 50) else {
             return checkVault()
         }
+        put(roomId, page)
+    }
+
+    private func put(_ roomId: String, _ page: (messages: [Message], more: Bool)) {
         messages[roomId] = page.messages
+        // Nobody answers what was taken back meanwhile.
+        if let about = replying[roomId], page.messages.contains(where: { $0.id == about.id && $0.kind == "unsent" }) { replying[roomId] = nil }
         if page.more { hasEarlier.insert(roomId) } else { hasEarlier.remove(roomId) }
     }
 
     func open(_ roomId: String?) {
         openRoom = roomId
         guard let roomId else { return }
+        // Back to where I stopped reading, unless that is very far.
+        if let unread = room(roomId)?.unread, unread > 30 { shown[roomId] = max(shown[roomId] ?? 50, min(unread, 500) + 20) }
         show(roomId)
         // Otherwise it is marked once everything new has arrived.
         if online, ready, !syncing { Task { await markRead(roomId) } }
@@ -1243,6 +1266,33 @@ final class Store {
         shown[roomId, default: 50] += 100
         show(roomId)
     }
+
+    /// Whether a message is on screen now, or could be brought there.
+    func reach(_ seq: Int64, in roomId: String) -> Bool {
+        if messages[roomId]?.contains(where: { $0.seq == seq }) == true { return true }
+        guard let vault else { return false }
+        guard let page = try? vault.page(roomId, limit: shown[roomId] ?? 50, from: seq) else {
+            checkVault()
+            return false
+        }
+        shown[roomId] = max(50, page.messages.count)
+        put(roomId, page)
+        return page.messages.contains { $0.seq == seq }
+    }
+
+    /// Looks on this device alone: the server cannot read any of it.
+    func search(_ words: String) async -> [Hit] {
+        guard let vault else { return [] }
+        let without = desk.map { [$0.id] } ?? []
+        guard let hits = await Task.detached(operation: { try? vault.search(words, without: without) }).value else {
+            checkVault()
+            return []
+        }
+        return hits.filter { room($0.roomId) != nil }
+    }
+
+    /// Everything that came while the app was closed is here.
+    var isCaughtUp: Bool { synced && !catchingUp }
 
     /// Fetches everything new in all chats and opens it.
     private func sync() async throws {
@@ -1372,6 +1422,8 @@ final class Store {
         for room in Set(messages.keys).union(openRoom.map { [$0] } ?? []) { show(room) }
         arrange()
         Reminders.set(plans, tasks)
+        // Where I want no notice, nothing rings either.
+        Calls.shared.look(rooms.filter { $0.kind == "direct" && $0.muted != true && stop(in: $0) == nil }.compactMap { chats[$0.id]?.call }, self)
         saveSoon()
         if let openRoom { Task { await markRead(openRoom) } }
     }
@@ -1411,6 +1463,7 @@ final class Store {
                 try? await Task.sleep(for: .seconds(seconds))
                 if typing[roomId]?.until == until { typing[roomId] = nil }
             }
+        case .signal(let call, let bytes): Calls.shared.heard(call, bytes)
         case .refresh:
             Task {
                 do { try await refresh() } catch is CancellationError { return } catch {
@@ -1425,28 +1478,55 @@ final class Store {
 
     // MARK: Talking
 
+    /// What was typed, as an answer if it is one.
+    func say(_ text: String, to roomId: String) {
+        guard let about = replying[roomId] else { return _ = send(text, to: roomId) }
+        guard let body = try? JSONEncoder().encode(NewReply(to: about.clientId, of: about.senderId, text: text)) else { return }
+        if send(String(decoding: body, as: UTF8.self), kind: NewReply.kind, to: roomId) { replying[roomId] = nil }
+    }
+
+    /// `nil` takes the last one back.
+    func react(_ emoji: String?, to message: Message) async {
+        struct React: Encodable { let to: String, of: String, emoji: String? }
+        await attempt { try await self.post("react", React(to: message.clientId, of: message.senderId, emoji: emoji), in: message.roomId) }
+    }
+
+    /// Erases it on every device that hears of it.
+    func unsend(_ message: Message) async {
+        await attempt {
+            try await self.post("unsend", ["to": message.clientId], in: message.roomId)
+            // Without its key nobody can open the photo any more. The server need not keep it either.
+            if let photo = message.photo { let _: Empty? = try? await API.call("DELETE", "/v1/mls/rooms/\(message.roomId)/files/\(photo.file)", token: self.token) }
+        }
+    }
+
     /// Kept on this device before anything else, so that it cannot get lost on the way.
-    func send(_ body: String, to roomId: String) {
-        if roomId == desk?.id, body.unicodeScalars.count > Self.mostAsked { return error = Self.tooLong.text }
-        let item = Outgoing(id: UUID().uuidString, roomId: roomId, body: body, createdAt: Date.now.ms)
+    @discardableResult func send(_ body: String, kind: String = "", to roomId: String) -> Bool {
+        if roomId == desk?.id, body.unicodeScalars.count > Self.mostAsked { error = Self.tooLong.text; return false }
+        let item = Outgoing(id: UUID().uuidString, roomId: roomId, body: body, createdAt: Date.now.ms, kind: kind)
         do {
             try openVault()
             guard let vault else { throw KeyError(word: "vault") }
             try vault.queue(item)
         } catch {
             checkVault()
-            return self.error = error.localizedDescription
+            self.error = error.localizedDescription
+            return false
         }
         outgoing.append(item)
-        (savedDrafts[roomId], drafts[roomId]) = (nil, nil)
+        if kind != Sticker.kind { (savedDrafts[roomId], drafts[roomId]) = (nil, nil) }
         Task { await flush() }
         Task { if await Reminders.askOnce() { await registerPush() } }
+        return true
     }
+
+    /// Whatever is being written stays there.
+    func send(_ sticker: Sticker, to roomId: String) { send(sticker.body, kind: Sticker.kind, to: roomId) }
 
     var hasUnsent: Bool { !outgoing.isEmpty || drafts.values.contains { !$0.isEmpty } }
 
     func retry(_ item: Outgoing) {
-        let new = Outgoing(id: UUID().uuidString, roomId: item.roomId, body: item.body, createdAt: Date.now.ms)
+        let new = Outgoing(id: UUID().uuidString, roomId: item.roomId, body: item.body, createdAt: Date.now.ms, kind: item.kind)
         guard let vault, let index = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
         do { try vault.renew(item.id, as: new.id, at: new.createdAt) } catch {
             checkVault()
@@ -1504,7 +1584,7 @@ final class Store {
             }
             do {
                 try trust(item.roomId)
-                try await talk.send(item.id, item.body, to: item.roomId, with: partners[item.roomId], desk: item.roomId == deskId)
+                try await talk.send(item.id, item.body, kind: item.kind, to: item.roomId, with: partners[item.roomId], desk: item.roomId == deskId)
                 guard vault === self.vault else { return }
                 waitingFor[item.roomId] = nil
                 if let other = partners[item.roomId] { try? people.choose([other]) }
@@ -1699,12 +1779,18 @@ final class Store {
 
     /// An error means that it has not gone out and will not either, or that this is not known yet.
     private func post(_ kind: String, _ what: some Encodable, in room: String, tries: [String] = [UUID().uuidString]) async throws {
-        try trust(room)
-        guard online, let talk, let vault else { throw APIError(status: 0, text: "接続中です。少し待ってから、もう一度お試しください。") }
         // The same words for the same thing, to recognise it when it is tried again.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let text = String(decoding: try encoder.encode(what), as: UTF8.self)
+        try await post(kind, text: String(decoding: try encoder.encode(what), as: UTF8.self), in: room, tries: tries)
+    }
+
+    /// That a call begins, or how it ended. The same `id` again is the same message.
+    func sayCall(_ kind: String, _ id: String, _ text: String, in room: String) async throws { try await post(kind, text: text, in: room, tries: [id]) }
+
+    private func post(_ kind: String, text: String, in room: String, tries: [String]) async throws {
+        try trust(room)
+        guard online, let talk, let vault else { throw APIError(status: 0, text: "接続中です。少し待ってから、もう一度お試しください。") }
         try await talk.send(tries[tries.count - 1], text, kind: kind, to: room, with: partners[room], tried: tries.dropLast(), desk: room == deskId)
         guard vault === self.vault else { return }
         if let mine { Task { _ = try? await talk.keep(mine: mine.list, box: people.box) } }
@@ -1725,7 +1811,17 @@ final class Store {
         Task { await sendPhotos() }
     }
 
-    func discard(_ item: SendingPhoto) { photos.removeAll { $0.id == item.id } }
+    func discard(_ item: SendingPhoto) {
+        guard let last = photos.first(where: { $0.id == item.id }) else { return }
+        photos.removeAll { $0.id == item.id }
+        Task { await takeBack(last) }
+    }
+
+    /// Nobody will ever ask for its file. Once its message was tried, that may have arrived after all, and then it is needed.
+    private func takeBack(_ item: SendingPhoto) async {
+        guard let sealed = item.sealed, item.tries.isEmpty else { return }
+        let _: Empty? = try? await API.call("DELETE", "/v1/mls/rooms/\(item.roomId)/files/\(sealed.photo.file)", token: token)
+    }
 
     private func change(_ id: String, _ work: (inout SendingPhoto) -> Void) {
         if let at = photos.firstIndex(where: { $0.id == id }) { work(&photos[at]) }
@@ -1760,7 +1856,11 @@ final class Store {
             change(item.id) { $0.isAtServer = true }
         }
         // Taken back, or signed out, in the meantime.
-        guard photos.contains(where: { $0.id == item.id }) else { return }
+        guard photos.contains(where: { $0.id == item.id }) else {
+            var gone = item
+            gone.sealed = sealed
+            return await takeBack(gone)
+        }
         let tries = item.tries + [UUID().uuidString]
         change(item.id) { $0.tries = tries }
         await Task.detached { Photos.keep(sealed.sealed, as: sealed.photo.file) }.value
@@ -2059,6 +2159,9 @@ final class Store {
         switch message.kind {
         case "": return message.body
         case "photo": return "写真"
+        case Sticker.kind: return message.sticker.map(Sticker.words) ?? "スタンプ"
+        case "unsent": return "\(who)がメッセージの送信を取り消しました"
+        case "call": return message.call?.text(mine: message.senderId == me?.id) ?? "通話"
         case "shown":
             let count = (try? JSONDecoder().decode([String: Int].self, from: Data(message.body.utf8)))?["count"]
             return "\(who)が、このトークの会話\(count.map { "\($0)件" } ?? "")を AI に渡しました"

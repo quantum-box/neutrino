@@ -17,6 +17,8 @@ struct MusubiApp: App {
         #if os(macOS)
         // One window: the open chat and the connection belong to it.
         Window(appName, id: "main") { root }.defaultSize(width: 960, height: 680)
+        Window("通話", id: "call") { CallView().frame(minWidth: 420, minHeight: 560) }
+            .defaultSize(width: 480, height: 680).defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled)
         #else
         WindowGroup { root }
         #endif
@@ -30,6 +32,8 @@ struct MusubiApp: App {
                 }
                 .onOpenURL { url in
                     if let code = Invite.code(in: url.absoluteString) { store.openedInvite = code }
+                    // Only a device that is in use can add another one, or a bot.
+                    else if store.token != nil, !store.waiting { store.openedCode = OpenedCode(url) }
                 }
                 .environment(store)
             } else {

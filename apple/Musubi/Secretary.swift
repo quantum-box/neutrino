@@ -96,6 +96,7 @@ struct AnswerView: View {
         .task(id: [phase == .active ? 1 : 0, store.thinking == nil ? 1 : 0, store.remindersAsked]) { silent = await Reminders.permission() == .denied }
         // Makes way for an invite opened from outside the app.
         .onChange(of: store.openedInvite) { _, code in if code != nil { picking = nil } }
+        .onChange(of: store.openedCode) { _, code in if code != nil { picking = nil } }
         .sheet(item: $picking) { what in
             Group {
                 switch what {

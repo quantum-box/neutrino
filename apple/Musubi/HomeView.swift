@@ -15,6 +15,8 @@ struct HomeView: View {
     /// The chat being looked at. Nothing is marked read while another app is in front.
     private var visibleRoom: String? { !active ? nil : tab == .talk ? selection : tab == .secretary ? store.desk?.id : nil }
 
+    private var isAway: Bool { phase == .background && !Calls.shared.view.busy }
+
     enum Part { case talk, plans, secretary }
 
     var body: some View {
@@ -28,6 +30,7 @@ struct HomeView: View {
             }
         }
         .onChange(of: store.openedInvite) { _, code in if code != nil { tab = .talk } }
+        .onChange(of: store.openedCode) { _, code in if code != nil { tab = .talk } }
         .onChange(of: reminders.opened, initial: true) { _, room in
             guard let room else { return }
             // One about a task belongs to no chat.
@@ -46,7 +49,9 @@ struct HomeView: View {
         #endif
         // iOS suspends the app in the background, so reconnect on return.
         .onChange(of: active) { if active { Reminders.again() } }
-        .task(id: phase == .background) { if phase != .background { await store.stayConnected() } }
+        // It does not during a call.
+        .task(id: isAway) { if !isAway { await store.stayConnected() } }
+        .modifier(WithCalls())
         .sheet(isPresented: .init(get: { store.codeToKeep != nil && !store.accountIsOpen }, set: { _ in })) { KeepCodeView().modifier(IntruderWarning()) }
         .sheet(isPresented: .init(get: { !store.oldDevices.isEmpty && store.codeToKeep == nil && !store.accountIsOpen }, set: { _ in })) { OldDevicesView().modifier(IntruderWarning()) }
         .modifier(IntruderWarning(isSheet: false))
@@ -62,9 +67,14 @@ private struct TalkView: View {
     @Binding var selection: String?
     @State private var sheet: Sheet?
     @State private var search = ""
+    /// What was said with these words, and what that was the answer to.
+    @State private var hits: [Hit] = []
+    @State private var searched = ""
+    /// Short breaks pass by themselves. A longer one is for the person to look into.
+    @State private var isCutOff = false
 
     enum Sheet: Hashable, Identifiable {
-        case friend, group, account, devices, invite(Invite.Code)
+        case friend, group, account, devices, invite(Invite.Code), opened(OpenedCode)
         var id: Self { self }
     }
 
@@ -77,6 +87,10 @@ private struct TalkView: View {
         NavigationSplitView {
             List(selection: $selection) {
                 if search.isEmpty {
+                    if isCutOff {
+                        Label("サーバーにつながりません。通信状況を確認してください。書いたメッセージは、つながってから送ります。", systemImage: "wifi.slash")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4).selectionDisabled()
+                    }
                     RestartNotice().selectionDisabled()
                     LeavingNotice().selectionDisabled()
                     LedgerNotice().selectionDisabled()
@@ -105,6 +119,14 @@ private struct TalkView: View {
                         }
                     }
                     Section("トーク") { rows }
+                } else if !hits.isEmpty {
+                    if !rooms.isEmpty { Section("トーク") { rows } }
+                    Section("メッセージ") {
+                        ForEach(hits) { hit in
+                            Button { (store.jump, selection) = (.init(room: hit.roomId, seq: hit.seq), hit.roomId) } label: { HitRow(hit: hit, me: me) }
+                                .buttonStyle(.plain).selectionDisabled()
+                        }
+                    }
                 } else {
                     rows
                 }
@@ -112,6 +134,23 @@ private struct TalkView: View {
             .listStyle(.plain)
             .overlay { empty }
             .searchable(text: $search, prompt: "検索")
+            .task(id: store.online ? nil : store.brokenAt) {
+                isCutOff = false
+                guard !store.online, (try? await Task.sleep(for: .seconds(10 + store.brokenAt.timeIntervalSinceNow))) != nil else { return }
+                isCutOff = true
+            }
+            .task(id: search) {
+                let words = search.trimmingCharacters(in: .whitespaces)
+                if words.isEmpty { hits = [] } else {
+                    // Not for every letter.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { return }
+                    let found = await store.search(words)
+                    guard !Task.isCancelled else { return }
+                    hits = found
+                }
+                searched = search
+            }
             .navigationTitle(!store.online ? "接続中…" : store.catchingUp ? "受信中…" : "トーク")
             .navigationSplitViewColumnWidth(min: 280, ideal: 340)
             .toolbar {
@@ -145,12 +184,29 @@ private struct TalkView: View {
                         AddDeviceView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { self.sheet = nil } } }
                     }
                     .frame(minWidth: 340, minHeight: 420)
+                case .opened(let code):
+                    NavigationStack {
+                        Group {
+                            switch code {
+                            case .device(let key): AddDeviceView(opened: key)
+                            case .bot(let code): AddBotView(opened: code)
+                            }
+                        }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { self.sheet = nil } } }
+                    }
+                    .frame(minWidth: 340, minHeight: 420)
+                    // Another code while this one is open starts afresh.
+                    .id(code)
+                    .onDisappear { if store.openedCode == code { store.openedCode = nil } }
                 }
             }
             .modifier(IntruderWarning())
         }
         .onChange(of: store.openedInvite, initial: true) { _, code in
             if let code { sheet = .invite(code) }
+        }
+        .onChange(of: store.openedCode, initial: true) { _, code in
+            if let code { sheet = .opened(code) }
         }
     }
 
@@ -164,9 +220,9 @@ private struct TalkView: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if rooms.isEmpty, store.loaded {
+        if rooms.isEmpty, hits.isEmpty, store.loaded {
             if !search.isEmpty {
-                ContentUnavailableView.search(text: search)
+                if searched == search { ContentUnavailableView.search(text: search) }
             } else if store.requests.isEmpty {
                 ContentUnavailableView {
                     Label("トークはまだありません", systemImage: "message")
@@ -176,6 +232,29 @@ private struct TalkView: View {
                     Button("友だちを追加") { sheet = .friend }.buttonStyle(.borderedProminent).tint(theme.fill)
                 }
             }
+        }
+    }
+}
+
+/// Something that was said. A tap goes there.
+private struct HitRow: View {
+    @Environment(Store.self) private var store
+    let hit: Hit
+    let me: String
+
+    var body: some View {
+        if let room = store.room(hit.roomId) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(room.name(for: me)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(hit.date.short).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text((hit.senderId == me ? "自分：" : room.kind == "group" ? "\(store.user(hit.senderId).name)：" : "") + hit.body)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .contentShape(.rect)
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -229,7 +308,7 @@ private struct RoomRow: View {
 
     private var preview: String {
         if let draft = store.drafts[room.id], !draft.isEmpty { return "下書き：\(draft)" }
-        if let waiting = store.outgoing.last(where: { $0.roomId == room.id }) { return (waiting.held ? "未送信：" : "送信待ち：") + waiting.body }
+        if let waiting = store.outgoing.last(where: { $0.roomId == room.id }) { return (waiting.held ? "未送信：" : "送信待ち：") + waiting.words }
         if isInvited { return "招待が届いています" }
         if case .another = store.stop(in: room) { return "この端末では、まだ使えません" }
         return room.lastMessage.map { store.text(of: $0, in: room) } ?? "まだメッセージはありません"
@@ -246,10 +325,11 @@ private struct RequestRow: View {
         let anew = store.isAnew(user)
         PersonRow(user: user, note: anew ? "前と同じ ID の、新しいアカウントです。電話などで、本人に確かめてから承認してください。" : nil) {
             Button("承認") { if anew { asking = true } else { Task { await store.accept(user) } } }.buttonStyle(.borderedProminent).tint(theme.fill)
+                .accessibilityLabel("\(user.name)さんを承認")
                 .confirmationDialog("\(user.name)さん本人と話して確かめましたか？", isPresented: $asking, titleVisibility: .visible) {
                     Button("確かめたので承認する") { Task { await store.accept(user) } }
                 } message: { Text("名前と ID は、別の人でも同じにできます。このアプリのメッセージではなく、電話や対面で確かめてください。") }
-            Menu("その他", systemImage: "ellipsis") {
+            Menu("\(user.name)さんのその他の操作", systemImage: "ellipsis") {
                 Button("申請を断る", role: .destructive) { Task { await store.attempt { try await store.remove(user) } } }
             }
         }
@@ -268,9 +348,9 @@ private struct JoinedRow: View {
                 open()
                 Task { await store.seen(user) }
             }
-            .accessibilityLabel("トークを開く")
+            .accessibilityLabel("\(user.name)さんとのトークを開く")
             .buttonStyle(.bordered)
-            Menu("その他", systemImage: "ellipsis") {
+            Menu("\(user.name)さんのその他の操作", systemImage: "ellipsis") {
                 Button("このお知らせを消す") { Task { await store.seen(user) } }
                 Button("友だちから外す", role: .destructive) { Task { await store.attempt { try await store.remove(user) } } }
             }

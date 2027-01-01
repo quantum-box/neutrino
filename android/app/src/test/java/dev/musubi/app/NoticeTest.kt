@@ -40,8 +40,41 @@ class NoticeTest {
         assertEquals("投票: 夕飯", (Glance.words(note("a-b", 5), poll, null, home, now) as Glance.Answer.Words).body)
         val photo = said(5).copy(kind = "photo", body = "", photo = Photo("f", "k", "h", 4, 3))
         assertEquals("写真", (Glance.words(note("a-b", 5), photo, null, home, now) as Glance.Answer.Words).body)
+        val sticker = said(5).copy(kind = "sticker", body = "", sticker = "thanks")
+        assertEquals("スタンプ：ありがとう", (Glance.words(note("a-b", 5), sticker, null, home, now) as Glance.Answer.Words).body)
+        assertEquals("（スタンプ：ありがとう）", sticker.words)
+        // From a newer app that has more of them.
+        assertEquals("スタンプ", (Glance.words(note("a-b", 5), sticker.copy(sticker = "dance"), null, home, now) as Glance.Answer.Words).body)
         val late = Glance.words(note("a-b", 5), said(5, at = now - 2 * 3_600_000), null, home, now) as Glance.Answer.Words
         assert(late.body.startsWith("（") && late.body.endsWith("）駅に着いたよ"))
+    }
+
+    @Test fun stickersSayWhichOneTheyAre() {
+        assertEquals(Sticker.all.size, Sticker.all.map { it.id }.toSet().size)
+        // As vault/src/stickers.rs wants it.
+        for (sticker in Sticker.all) {
+            assert(Regex("[a-z0-9_]{1,32}").matches(sticker.id))
+            assertEquals("{\"id\":\"${sticker.id}\"}", sticker.body)
+            assertEquals(sticker.id, Outgoing("o", "a-b", sticker.body, now, kind = Sticker.KIND).sticker)
+        }
+        assertNull(Outgoing("o", "a-b", "{\"id\":\"thanks\"}", now).sticker)
+    }
+
+    @Test fun aCallRingsOnlyWhileSomebodyIsCalling() {
+        fun told(call: CallLine, at: Long = now) = Glance.words(note("a-b", 5), said(5, at = at).copy(kind = "call", body = "", call = call), null, home, now + 1000) as Glance.Answer.Words
+        assert(told(CallLine(true)).rings && told(CallLine(true)).body == "ビデオ通話の着信")
+        assert(!told(CallLine(true), now - 60_000).rings)
+        val over = told(CallLine(false, CallLine.How.Cancelled))
+        assertEquals(false to "不在着信（音声通話）", over.rings to over.body)
+    }
+
+    @Test fun whatTheChatSaysAboutACall() {
+        val read = snake.decodeFromString<CallLine>("""{"video":true,"how":"answered","secs":3725}""")
+        assertEquals("ビデオ通話 1:02:05", read.text(true))
+        assertEquals(CallLine(false), snake.decodeFromString<CallLine>("""{"video":false,"how":null,"secs":0}"""))
+        // Whoever called does not learn that it was declined.
+        assertEquals(CallLine(false, CallLine.How.Missed).text(true), CallLine(false, CallLine.How.Declined).text(true))
+        assertEquals("音声通話 0:09", CallLine(false, CallLine.How.Answered, 9).text(false))
     }
 
     @Test fun aLaterAnswerTakesThePlaceOfTheFixedText() {
@@ -74,4 +107,20 @@ class NoticeTest {
         assertNull(Note.open(seal("""{"kind":"other","room":"a-b","n":5}"""), key))
         assertNull(Note.open("", key))
     }
+
+    @Test fun repliesOnlyNameWhatTheyAreAbout() {
+        val waiting = Outgoing("o", "a-b", plain.encodeToString(NewReply("c", "haru", "7時")), now, kind = NewReply.KIND)
+        // As vault/src/replies.rs wants it.
+        assertEquals("""{"to":"c","of":"haru","text":"7時"}""", waiting.body)
+        assertEquals("7時", waiting.words)
+        assertEquals("スタンプ：ありがとう", Outgoing("o", "a-b", "{\"id\":\"thanks\"}", now, kind = Sticker.KIND).words)
+        assertEquals("駅に着いたよ", said(5).quoted().words)
+        val message = snake.decodeFromString<Message>("""{"seq":6,"room_id":"a-b","sender_id":"haru","client_id":"d","body":"うん","created_at":1,"kind":"","card":null,
+            "reply":{"to":"c","of":"me","seq":null,"kind":"unknown","body":""},"reactions":[{"emoji":"👍","who":["me","haru"]}]}""")
+        assertEquals("この端末にないメッセージ", message.reply?.words)
+        assertEquals(listOf("me", "haru"), message.reactions.single().who)
+    }
+
+    @Test fun whatWasTakenBackSaysNothing() =
+        assertEquals(Glance.Answer.Nothing, Glance.words(note("a-b", 5), said(5, body = "").copy(kind = "unsent"), null, home, now))
 }

@@ -15,6 +15,8 @@ pub enum Event {
     /// Something new in an encrypted room: fetch it.
     Envelope { room_id: String, n: i64 },
     Typing { room_id: String, user_id: String },
+    /// About a call, sealed: see calls.rs.
+    Signal { room_id: String, call: String, bytes: String },
     /// Friends or rooms changed: refetch. Also the first event on every connection.
     Refresh,
 }
@@ -30,9 +32,14 @@ impl Hub {
     }
 
     pub fn send(&self, user_id: &str, event: Event) {
+        self.send_but(user_id, None, event);
+    }
+
+    /// To all devices of a user except the one that it comes from.
+    pub fn send_but(&self, user_id: &str, from: Option<&str>, event: Event) {
         let mut users = self.0.lock().unwrap();
         if let Some(devices) = users.get_mut(user_id) {
-            devices.retain(|(_, tx)| tx.try_send(event.clone()).is_ok());
+            devices.retain(|(d, tx)| from.is_some() && d.as_deref() == from || tx.try_send(event.clone()).is_ok());
             if devices.is_empty() {
                 users.remove(user_id);
             }

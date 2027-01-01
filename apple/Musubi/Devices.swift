@@ -64,7 +64,7 @@ struct WaitingView: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 8)
                     }
                 } header: { Text("前の端末がある") } footer: {
-                    Text("前の端末でアカウントの画面から「スマホを替える・なくした」→「新しい端末を追加」を開き、この QR コードを読み取ってください。")
+                    Text("前の端末でアカウントの画面から「スマホを替える・なくした」→「新しい端末を追加」を開き、この QR コードを読み取ってください。前の端末のカメラアプリで読み取っても開きます。")
                 }
                 Section {
                     Button("復元コードを入力") { typing = true }
@@ -429,12 +429,15 @@ struct IntruderWarning: ViewModifier {
 
 /// Reads the code of a new device and signs for it.
 struct AddDeviceView: View {
+    /// The key from a link that opened the app.
+    var opened: String?
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var photo: PhotosPickerItem?
     @State private var scanning = false
     @State private var found: MyKeys.Device?
+    @State private var looked = false
     @State private var problem: String?
     @State private var busy = false
 
@@ -461,6 +464,11 @@ struct AddDeviceView: View {
         .formStyle(.grouped)
         .navigationTitle("新しい端末を追加")
         .inlineTitle()
+        .onAppear {
+            guard let opened, !looked else { return }
+            looked = true
+            look(up: opened)
+        }
         #if os(iOS)
         .navigationDestination(isPresented: $scanning) {
             ScanView(hint: "新しい端末の QR コードを映してください。", mistake: "端末を追加する QR コードではありません。") { text in
@@ -483,7 +491,7 @@ struct AddDeviceView: View {
         .confirmationDialog("この\(found?.name ?? "")を追加しますか？", isPresented: .init(
             get: { found != nil }, set: { if !$0 { found = nil } }), titleVisibility: .visible, presenting: found) { device in
             Button("追加する") { allow(device) }
-        } message: { Text("\($0.added.day) \($0.added.clock)にログインした端末です。追加すると、この端末と同じように、あなたのトークを読み書きできます。今の端末を手放すときは、先にログアウトしてください。") }
+        } message: { Text("\($0.added.day) \($0.added.clock)にログインした端末です。追加すると、この端末と同じように、あなたのトークを読み書きできます。今の端末を手放すときは、先にログアウトしてください。\(opened == nil ? "" : "人から送られてきたリンクで開いたときは、追加しないでください。")") }
     }
 
     private func look(up key: String) {
@@ -668,11 +676,13 @@ struct LoginsView: View {
             Section {
                 LabeledContent("電話番号", value: store.keys?.phone ?? "なし")
                 if store.keys?.apple == true { LabeledContent("Apple Account", value: "使えます") }
+                if store.keys?.google == true { LabeledContent("Google アカウント", value: "Android で使えます") }
                 if store.keys?.tachyon == true { LabeledContent("TACHYON アカウント", value: "使えます") } else if methods?.tachyon == true {
                     Button("TACHYON アカウントを追加") { Task { await begin(member: true) } }.disabled(busy)
                 }
             } footer: { Text("新しい端末でログインするときの本人確認に使います。") }
-            Section {
+            // Without SMS, nobody could finish what this begins.
+            if methods?.phone == false { Section { Text("電話番号でのログインは、まだ使えません。").foregroundStyle(.secondary) } } else { Section {
                 if changing {
                     Proof(phoneOnly: true) { try await store.add(login: $0); changing = false }
                 } else {
@@ -681,7 +691,7 @@ struct LoginsView: View {
                 Problem(text: problem)
             } header: { Text(store.keys?.phone == nil ? "番号を登録" : "番号を変える") } footer: {
                 Text("盗まれた端末から変えられないように、復元コードも使います。")
-            }
+            } }
         }
         .formStyle(.grouped)
         .navigationTitle("ログイン方法")

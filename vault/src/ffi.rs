@@ -1,15 +1,18 @@
 //! One function for the app: a request in JSON goes in, an answer in JSON comes out.
 
-use crate::{Error, Result, Vault, photos::{self, Photo}};
+use crate::{Error, Result, Vault, calls::{self, Calls}, photos::{self, Photo}};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use keys::hex;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, ffi::{CStr, CString, c_char}, path::Path, sync::{Arc, LazyLock, Mutex}};
+use std::{collections::HashMap, ffi::{CStr, CString, c_char}, path::Path, sync::{Arc, LazyLock, Mutex}, time::{Instant, SystemTime, UNIX_EPOCH}};
 use zeroize::Zeroizing;
 
 /// Open files, by path.
 static OPEN: LazyLock<Mutex<HashMap<String, Arc<Mutex<Vault>>>>> = LazyLock::new(Mutex::default);
+
+/// The calls of this device, and since when it counts the time for them.
+static CALLS: LazyLock<(Instant, Mutex<Calls>)> = LazyLock::new(|| (Instant::now(), Mutex::default()));
 
 #[derive(Deserialize)]
 struct Ask {
@@ -24,17 +27,22 @@ enum What {
     /// `broken` is a damaged file to take over from.
     Open { key: String, known: Vec<String>, next: String, broken: Option<String> },
     Close,
-    Page { room: String, limit: i64 },
+    /// `from`: everything from this place on, however much that is.
+    Page { room: String, limit: i64, #[serde(default)] from: Option<i64> },
+    /// `without`: rooms to leave out.
+    Search { words: String, without: Vec<String>, limit: usize },
     KeepHome { home: String },
-    Queue { id: String, room: String, body: String, at: i64 },
+    Queue { id: String, room: String, body: String, at: i64, #[serde(default)] kind: String },
     Hold { id: String },
     Renew { id: String, new: String, at: i64 },
     Outgoing,
     Discard { id: String },
     Draft { room: String, text: String },
-    /// These two need no file. The photo and the sealed file are in base64.
+    /// These need no file. The photo and the sealed file are in base64.
     SealPhoto { jpeg: String, w: i64, h: i64 },
     OpenPhoto { photo: Photo, sealed: String },
+    /// Something happened about a call. The answer is what the app has to do, and what to show.
+    Call { event: calls::Event },
 }
 
 fn bytes(text: &str) -> Result<Vec<u8>> {
@@ -69,17 +77,25 @@ fn answer(ask: Ask) -> Result<Value> {
             return Ok(json!({ "photo": photo, "sealed": BASE64_STANDARD.encode(sealed) }));
         }
         What::OpenPhoto { photo, sealed } => return Ok(json!({ "jpeg": BASE64_STANDARD.encode(&photos::open(photo, &bytes(sealed)?)?[..]) })),
+        What::Call { event } => {
+            let mut calls = CALLS.1.lock().unwrap_or_else(|e| e.into_inner());
+            let now = CALLS.0.elapsed().as_millis() as i64;
+            let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            let acts = calls.handle(event.clone(), now, clock);
+            return Ok(json!({ "acts": acts, "view": calls.view(now) }));
+        }
         _ => {}
     }
     let vault = OPEN.lock().unwrap_or_else(|e| e.into_inner()).get(&ask.path).cloned().ok_or(Error::Closed)?;
     let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
     match ask.what {
-        What::Page { room, limit } => {
-            let (messages, more) = vault.page(&room, limit)?;
+        What::Search { words, without, limit } => return Ok(json!({ "hits": vault.search(&words, &without, limit)? })),
+        What::Page { room, limit, from } => {
+            let (messages, more) = vault.page_from(&room, limit, from)?;
             return Ok(json!({ "messages": messages, "more": more }));
         }
         What::KeepHome { home } => vault.keep_home(&home)?,
-        What::Queue { id, room, body, at } => vault.queue(&id, &room, &body, at)?,
+        What::Queue { id, room, body, at, kind } => vault.queue_as(&id, &room, &kind, &body, at)?,
         What::Hold { id } => vault.hold(&id)?,
         What::Renew { id, new, at } => vault.renew(&id, &new, at)?,
         What::Outgoing => {
@@ -88,7 +104,7 @@ fn answer(ask: Ask) -> Result<Value> {
         }
         What::Discard { id } => vault.discard(&id)?,
         What::Draft { room, text } => vault.draft(&room, &text)?,
-        What::Open { .. } | What::Close | What::SealPhoto { .. } | What::OpenPhoto { .. } => unreachable!("handled above"),
+        What::Open { .. } | What::Close | What::SealPhoto { .. } | What::OpenPhoto { .. } | What::Call { .. } => unreachable!("handled above"),
     }
     Ok(json!({}))
 }

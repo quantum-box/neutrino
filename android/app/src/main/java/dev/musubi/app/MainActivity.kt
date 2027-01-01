@@ -31,6 +31,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -62,7 +63,12 @@ sealed interface Screen {
     data class ShowInvite(val code: Invite.Code) : Screen
     data object NewGroup : Screen
     data object Account : Screen
-    data object AddDevice : Screen
+    /** With the [key] from a link that opened the app. */
+    data class AddDevice(val key: String? = null) : Screen
+    data class AddBot(val code: String) : Screen {
+        /** Android keeps the names of open pages, and must not keep the bot's secret. */
+        override fun toString() = "AddBot(${code.hashCode()})"
+    }
 }
 
 class Nav {
@@ -101,6 +107,7 @@ class MainActivity : ComponentActivity() {
             if (android.os.Build.VERSION.SDK_INT >= 33 && ask(android.Manifest.permission.POST_NOTIFICATIONS)) lifecycleScope.launch { Push.register() }
         }
         current = this
+        coverLock(Calls.now != null && !Calls.isSmall || Calls.expected != null)
         if (savedInstanceState == null) take(intent)
         setContent { Look { Root() } }
     }
@@ -118,13 +125,29 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onStart() { super.onStart(); Calls.isVisible = true }
+    // Turned or folded, it is there again at once.
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) Calls.isVisible = false }
+
+    /** A call is shown without unlocking the phone, and nothing else is. */
+    fun coverLock(yes: Boolean) {
+        setShowWhenLocked(yes)
+        setTurnScreenOn(yes)
+    }
+
+    fun askToUnlock() = getSystemService<KeyguardManager>()!!.requestDismissKeyguard(this, null)
+
     private fun take(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.scheme == "call") return CallService.opened(intent)
         // From browsers that do not hand it over themselves.
         if (intent.action == Intent.ACTION_VIEW) intent.data?.let { Member.take(it) }
         // Any app can send one, also with something in it that cannot be read.
         if (intent.scheme == "reminder" || intent.scheme == "message") maybe { intent.getStringExtra("room") }?.let { Reminders.opened = it }
-        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { Invite.code(it) }?.let { opened = it }
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { link ->
+            val invite = Invite.code(link)
+            if (invite != null) opened = invite else openedCode = OpenedCode.find(link)
+        }
     }
 
     suspend fun ask(name: String): Boolean = aboutPermission.ask { permission.launch(name) }
@@ -146,6 +169,8 @@ class MainActivity : ComponentActivity() {
             private set
         /** The invite that opened the app, until there is a store to take it. */
         var opened: Invite.Code? by mutableStateOf(null)
+        /** The same for a device or a bot. */
+        var openedCode: OpenedCode? by mutableStateOf(null)
     }
 }
 
@@ -165,10 +190,12 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
     }
     CompositionLocalProvider(LocalStore provides store, LocalNav provides nav) {
         LaunchedEffect(MainActivity.opened) { MainActivity.opened?.let { store.openedInvite = it; MainActivity.opened = null } }
+        // Only a device that is in use can add another one, or a bot.
+        LaunchedEffect(MainActivity.openedCode) { if (store.token == null || store.waiting) MainActivity.openedCode = null }
         // Whoever comes next begins at the start.
         LaunchedEffect(store.token == null || store.waiting) { if (store.token == null || store.waiting) nav.home() }
         LaunchedEffect(Member.closed) { if (Member.closed > 0 && store.token != null) store.recheckMember() }
-        if (store.token == null) SignInScreen() else if (store.waiting) WaitingScreen() else Main(store, nav)
+        if (store.token == null) SignInScreen() else if (store.waiting) WaitingScreen() else CallCover { Main(store, nav) }
         IntruderWarning()
         ErrorDialog(store.error) { store.error = null }
     }
@@ -181,9 +208,18 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
     val visible = if (!state.isAtLeast(Lifecycle.State.RESUMED)) null else (nav.top as? Screen.Chat)?.room ?: store.desk?.id?.takeIf { nav.tab == Nav.Tab.Secretary && nav.stack.isEmpty() }
     LaunchedEffect(visible) { store.open(visible) }
     LaunchedEffect(state.isAtLeast(Lifecycle.State.RESUMED)) { store.saveNow() }
-    LaunchedEffect(store) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { store.stayConnected() } }
+    LaunchedEffect(store) { life.repeatOnLifecycle(Lifecycle.State.STARTED) { try { Connection.want("screen", true); awaitCancellation() } finally { Connection.want("screen", false) } } }
     LaunchedEffect(store.openedInvite) {
         store.openedInvite?.let { nav.home(); nav.tab = Nav.Tab.Talk; nav.open(Screen.ShowInvite(it)); store.openedInvite = null }
+    }
+    LaunchedEffect(MainActivity.openedCode) {
+        val screen = when (val code = MainActivity.openedCode) {
+            is OpenedCode.Device -> Screen.AddDevice(code.key)
+            is OpenedCode.Bot -> Screen.AddBot(code.code)
+            null -> return@LaunchedEffect
+        }
+        nav.home(); nav.tab = Nav.Tab.Talk; nav.open(screen)
+        MainActivity.openedCode = null
     }
     LaunchedEffect(Reminders.opened) {
         val room = Reminders.opened ?: return@LaunchedEffect
@@ -223,7 +259,8 @@ suspend fun confirmOwner(reason: String): Boolean = MainActivity.current?.confir
         is Screen.ShowInvite -> InviteScreen(top.code)
         Screen.NewGroup -> NewGroupScreen()
         Screen.Account -> AccountScreen()
-        Screen.AddDevice -> AddDeviceScreen()
+        is Screen.AddDevice -> AddDeviceScreen(top.key)
+        is Screen.AddBot -> AddBotScreen(top.code)
     }
 }
 

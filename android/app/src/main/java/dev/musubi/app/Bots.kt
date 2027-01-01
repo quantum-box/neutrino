@@ -1,10 +1,12 @@
 package dev.musubi.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -44,7 +46,7 @@ import androidx.core.view.WindowCompat
     var removing: User? by remember { mutableStateOf(null) }
     var adding by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Text("ボット", Modifier.semantics { heading() }, LocalColors.current.accent, style = MaterialTheme.typography.titleSmall)
+        Text("ボット", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         for (bot in store.bots) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(bot.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             TextButton({ removing = bot }, Modifier.semantics { contentDescription = "${bot.name}を削除" }) { Text("削除", color = MaterialTheme.colorScheme.error) }
@@ -67,10 +69,6 @@ import androidx.core.view.WindowCompat
 /** Reads the code on the bot's screen. A window of its own, because it is opened from within another page. */
 @Composable private fun AddBotPage(onClose: () -> Unit) {
     var scanning by remember { mutableStateOf(false) }
-    var code: String? by remember { mutableStateOf(null) }
-    var name by remember { mutableStateOf("") }
-    val here = rememberHere()
-    val work = rememberLasting()
     Dialog({ if (scanning) scanning = false else onClose() }, DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = LocalView.current
         val isLight = !isSystemInDarkTheme()
@@ -79,17 +77,31 @@ import androidx.core.view.WindowCompat
                 WindowCompat.getInsetsController(window, view).run { isAppearanceLightStatusBars = isLight; isAppearanceLightNavigationBars = isLight }
             }
         }
-        Surface {
-            if (scanning) QrScanPage("ボットの画面の QR コードを映してください。", "ボットを追加する QR コードではありません。", { scanning = false }) { text ->
-                val found = BotCode.find(text) ?: return@QrScanPage false
-                scanning = false; code = found; work.error = null
-                true
-            } else AddBotForm(code, { code = it }, name, { name = it }, work, { scanning = true }, { if (here()) onClose() }, onClose)
-        }
+        Surface { AddBotSteps(null, scanning, { scanning = it }, onClose) }
     }
 }
 
-@Composable private fun AddBotForm(code: String?, onCode: (String?) -> Unit, name: String, onName: (String) -> Unit, work: Work, onScan: () -> Unit, onDone: () -> Unit, onClose: () -> Unit) {
+/** The same for a code from a link that opened the app. */
+@Composable fun AddBotScreen(opened: String) {
+    val nav = LocalNav.current
+    var scanning by remember { mutableStateOf(false) }
+    BackHandler { if (scanning) scanning = false else nav.back() }
+    AddBotSteps(opened, scanning, { scanning = it }) { nav.back() }
+}
+
+@Composable private fun AddBotSteps(opened: String?, scanning: Boolean, onScanning: (Boolean) -> Unit, onClose: () -> Unit) {
+    var code by remember { mutableStateOf(opened) }
+    var name by remember { mutableStateOf("") }
+    val here = rememberHere()
+    val work = rememberLasting()
+    if (scanning) QrScanPage("ボットの画面の QR コードを映してください。", "ボットを追加する QR コードではありません。", { onScanning(false) }) { text ->
+        val found = BotCode.find(text) ?: return@QrScanPage false
+        onScanning(false); code = found; work.error = null
+        true
+    } else AddBotForm(code, code != null && code == opened, { code = it }, name, { name = it }, work, { onScanning(true) }, { if (here()) onClose() }, onClose)
+}
+
+@Composable private fun AddBotForm(code: String?, isFromLink: Boolean, onCode: (String?) -> Unit, name: String, onName: (String) -> Unit, work: Work, onScan: () -> Unit, onDone: () -> Unit, onClose: () -> Unit) {
     val store = LocalStore.current
     val context = LocalContext.current
     val quiet = LocalColors.current.quiet
@@ -123,7 +135,7 @@ import androidx.core.view.WindowCompat
             QrProblem(work.error)
         } else {
             OutlinedTextField(name, onName, Modifier.fillMaxWidth(), label = { Text("ボットの名前") }, singleLine = true,
-                supportingText = { Text("コードを読み取りました。名前は、サーバーにも保存されます。") },
+                supportingText = { Text("コードを読み取りました。名前は、サーバーにも保存されます。" + if (isFromLink) "人から送られてきたリンクで開いたときは、追加しないでください。書いたことをその人に読まれます。" else "") },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }))
             QrProblem(work.error)
             MainButton("追加する", name.isNotBlank(), work.busy) { add() }

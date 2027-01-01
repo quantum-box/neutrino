@@ -34,17 +34,47 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     /// What the secretary said. My own device wrote it down.
     let answer: Answer?
     let photo: Photo?
+    /// Which one it is. This app may not have it yet.
+    let sticker: String?
+    /// What it answers, as this device knows it.
+    let reply: Reply?
+    let reactions: [Reaction]
+    let call: CallLine?
     var id: String { "\(senderId):\(clientId)" }
     var date: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
     var isText: Bool { kind.isEmpty }
     /// Someone's contribution, not just something that happened.
-    var isSaid: Bool { isText || card != nil || answer != nil || photo != nil }
+    var isSaid: Bool { isText || card != nil || answer != nil || photo != nil || sticker != nil || call != nil }
     /// What it says, in words alone.
     var words: String {
         if photo != nil { return "（写真）" }
+        if let sticker { return "（\(Sticker.words(sticker))）" }
+        if let call { return "（\(call.name)）" }
         guard let card else { return body }
         return ([card.title] + card.options.map { "・\($0.text)" }).joined(separator: "\n")
     }
+
+    /// `of` said it. `seq`: its place here, if this device has it.
+    struct Reply: Codable, Hashable, Sendable {
+        let to: String, of: String, seq: Int64?, kind: String, body: String
+        var words: String {
+            switch kind {
+            case "": body
+            case "photo": "写真"
+            case Sticker.kind: Sticker.words(body)
+            case "poll": "投票：\(body)"
+            case "plan": "予定：\(body)"
+            case "unsent": "取り消されたメッセージ"
+            default: "この端末にないメッセージ"
+            }
+        }
+    }
+    struct Reaction: Codable, Hashable, Sendable { let emoji: String, who: [String] }
+
+    /// The same for a reply that is still being written.
+    var quoted: Reply { Reply(to: clientId, of: senderId, seq: seq, kind: photo != nil ? "photo" : sticker != nil ? Sticker.kind : "", body: sticker ?? body) }
+    /// A poll or a plan is cancelled instead.
+    var canBeUnsent: Bool { isText || photo != nil || sticker != nil }
 
     struct Answer: Codable, Hashable, Sendable {
         struct New: Codable, Hashable, Identifiable, Sendable {
@@ -90,6 +120,42 @@ extension Message {
         card = try c.decodeIfPresent(Card.self, forKey: .card)
         answer = try c.decodeIfPresent(Answer.self, forKey: .answer)
         photo = try c.decodeIfPresent(Photo.self, forKey: .photo)
+        sticker = try c.decodeIfPresent(String.self, forKey: .sticker)
+        reply = try c.decodeIfPresent(Reply.self, forKey: .reply)
+        reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
+        call = try c.decodeIfPresent(CallLine.self, forKey: .call)
+    }
+}
+
+/// What a chat shows about a call. `how`: nothing yet, or how whoever called says that it ended.
+struct CallLine: Codable, Hashable, Sendable {
+    enum How: String, Codable, Sendable {
+        case answered, declined, missed, cancelled, busy, failed
+        /// Only while the end of a call is on screen.
+        case elsewhere, lost
+    }
+    let video: Bool, how: How?, secs: Int
+    var name: String { video ? "ビデオ通話" : "音声通話" }
+    /// It rang here, and nobody talked.
+    func isMissed(mine: Bool) -> Bool { !mine && [.missed, .cancelled, .busy].contains(how) }
+    func text(mine: Bool) -> String {
+        switch how {
+        case .answered, .lost: "\(name) \(secs.asTime)"
+        case .failed: "\(name)（つながりませんでした）"
+        case .declined: mine ? "\(name)（応答なし）" : "\(name)（出ませんでした）"
+        case .missed: mine ? "\(name)（応答なし）" : "不在着信（\(name)）"
+        case .cancelled: mine ? "\(name)（キャンセル）" : "不在着信（\(name)）"
+        case .busy: mine ? "\(name)（相手は通話中でした）" : "不在着信（\(name)）"
+        case .elsewhere, nil: mine ? name : "\(name)の着信"
+        }
+    }
+}
+
+extension Int {
+    /// Minutes and seconds, as on any phone.
+    var asTime: String {
+        let rest = String(format: "%02d", self % 60)
+        return self >= 3600 ? "\(self / 3600):\(String(format: "%02d", self / 60 % 60)):\(rest)" : "\(self / 60):\(rest)"
     }
 }
 
@@ -235,6 +301,22 @@ struct Ticket: Codable, Hashable, Sendable {
     var place: String { by.map { " \($0.rawValue)" } ?? "番号" }
 }
 
+/// What the server takes as an ID, told while it is typed.
+enum Handle {
+    static let rule = "3〜20文字の英小文字、数字、_ です。"
+    /// Capitals and full-width letters are what a keyboard makes of the right ones.
+    static func typed(_ text: String) -> String {
+        String(text.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    }
+    private static func fits(_ c: Unicode.Scalar) -> Bool { ("a"..."z").contains(c) || ("0"..."9").contains(c) || c == "_" }
+    static func isRight(_ id: String) -> Bool { (3...20).contains(id.unicodeScalars.count) && id.unicodeScalars.allSatisfy(fits) }
+    /// Nothing while it is only too short: there is more to come.
+    static func problem(_ id: String) -> String? {
+        if !id.unicodeScalars.allSatisfy(fits) { return "使えない文字があります。英小文字、数字、_ だけにしてください。" }
+        return id.unicodeScalars.count > 20 ? "20文字までにしてください。" : nil
+    }
+}
+
 /// `tachyon`: not said by older servers.
 struct SignInMethods: Codable, Sendable { let phone: Bool, apple: Bool, tachyon: Bool? }
 
@@ -271,6 +353,7 @@ struct MyKeys: Codable, Hashable, Sendable {
     let restart: Restart?
     let phone: String?
     let apple: Bool
+    var google: Bool?
     /// A member at Tachyon, who can only leave there. Not said by older servers.
     let tachyon: Bool?
 }
@@ -286,18 +369,39 @@ struct Outgoing: Codable, Identifiable, Hashable, Sendable {
     var createdAt: Int64
     /// Waits for me to decide, not for the network.
     var held = false
+    /// Empty for a text, or `sticker` or `reply`.
+    var kind = ""
+    var sticker: String? { kind == Sticker.kind ? Sticker.id(in: body) : nil }
+    var reply: NewReply? { kind == NewReply.kind ? try? JSONDecoder().decode(NewReply.self, from: Data(body.utf8)) : nil }
+    /// What it says, in words alone.
+    var words: String { reply?.text ?? sticker.map(Sticker.words) ?? body }
 
     /// "On my way" must not arrive hours later. After an hour I decide again.
     var isOld: Bool { Date.now.timeIntervalSince1970 * 1000 - Double(createdAt) > 3600 * 1000 }
+}
+
+/// As it is sent: what it is about is only named, by its id and who said it.
+struct NewReply: Codable, Hashable, Sendable {
+    static let kind = "reply"
+    let to: String, of: String, text: String
+}
+
+/// A text found in a chat. `body` is the part of it where the words stand.
+struct Hit: Decodable, Hashable, Identifiable, Sendable {
+    let roomId: String, seq: Int64, senderId: String, createdAt: Int64, body: String
+    var id: String { "\(roomId):\(seq)" }
+    var date: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
 }
 
 enum LiveEvent: Decodable, Sendable {
     case envelope(roomId: String)
     case read(roomId: String, userId: String, seq: Int64)
     case typing(roomId: String, userId: String)
+    /// From another device in a call, sealed for this one.
+    case signal(call: String, bytes: String)
     case refresh
 
-    private enum Key: String, CodingKey { case type, roomId, userId, seq }
+    private enum Key: String, CodingKey { case type, roomId, userId, seq, call, bytes }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -313,6 +417,8 @@ enum LiveEvent: Decodable, Sendable {
             self = .typing(
                 roomId: try c.decode(String.self, forKey: .roomId),
                 userId: try c.decode(String.self, forKey: .userId))
+        case "signal":
+            self = .signal(call: try c.decode(String.self, forKey: .call), bytes: try c.decode(String.self, forKey: .bytes))
         default:
             self = .refresh
         }

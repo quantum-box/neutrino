@@ -7,16 +7,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -133,7 +136,11 @@ import kotlinx.coroutines.delay
     val known = methods
     if (known == null) {
         Problem(asking.error)
-        MainButton("もう一度つなぐ", busy = asking.busy) { ask() }
+        if (asking.error != null) MainButton("もう一度つなぐ") { ask() }
+        else Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Quiet("サーバーにつないでいます…")
+        }
         return
     }
     if (known.phone) PhoneProof("", onProof)
@@ -217,14 +224,18 @@ import kotlinx.coroutines.delay
     var name by rememberSaveable { mutableStateOf("") }
     var handle by rememberSaveable { mutableStateOf("") }
     BackHandler { if (!work.busy) back() }
-    SignInPage("はじめまして", "トークに出る名前と、友だちがあなたを探すための ID を決めてください。") {
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名前") }, singleLine = true,
+    SignInPage("はじめまして", "トークに出る名前と、友だちがあなたを探すための ID を決めてください。どちらも、あとから変えられません。") {
+        val isLong = name.trim().points > 30
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名前") }, singleLine = true, isError = isLong,
+            supportingText = if (isLong) ({ Text("30文字までにしてください。") }) else null,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
         // The Japanese keyboard opens with letters only for this type.
-        OutlinedTextField(handle, { handle = it }, Modifier.fillMaxWidth(), label = { Text("ID（英小文字・数字・_）") }, singleLine = true,
+        val mistake = Handle.problem(handle)
+        OutlinedTextField(handle, { handle = Handle.typed(it) }, Modifier.fillMaxWidth(), label = { Text("ID") }, placeholder = { Text("例: hanako_24") }, singleLine = true, isError = mistake != null,
+            supportingText = { Text(mistake ?: Handle.RULE, if (mistake == null) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite }) },
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Password, ImeAction.Done))
         Problem(work.error)
-        GoingIn("はじめる", work, ticket.account, null, name.isNotEmpty() && handle.isNotEmpty()) { store.signUp(ticket, handle, name) }
+        GoingIn("はじめる", work, ticket.account, null, name.isNotBlank() && !isLong && Handle.isRight(handle)) { store.signUp(ticket, handle, name) }
         Other("最初に戻る", !work.busy, restart)
     }
 }

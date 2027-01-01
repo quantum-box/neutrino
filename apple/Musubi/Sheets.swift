@@ -15,7 +15,12 @@ struct NewGroupView: View {
         NavigationStack {
             Form {
                 Section { TextField("グループの名前", text: $title) } footer: { Problem(text: problem) }
-                Section("メンバー") { FriendPicker(friends: store.friends.filter { !$0.isBot }, picked: $picked) }
+                Section { FriendPicker(friends: store.friends.filter { !$0.isBot }, picked: $picked) } header: { Text("メンバー") } footer: {
+                    // A grey button alone does not say what it waits for.
+                    if title.isBlank || picked.isEmpty {
+                        Text(!title.isBlank ? "メンバーを選ぶと、作成できます。" : picked.isEmpty ? "グループの名前とメンバーを決めると、作成できます。" : "グループの名前を決めると、作成できます。")
+                    }
+                }
             }
             .formStyle(.grouped)
             .navigationTitle("グループを作成")
@@ -49,9 +54,14 @@ struct FriendPicker: View {
 
     var body: some View {
         ForEach(friends) { friend in
-            Toggle(friend.name, isOn: .init(
+            Toggle(isOn: .init(
                 get: { picked.contains(friend.id) },
-                set: { if $0 { picked.insert(friend.id) } else { picked.remove(friend.id) } }))
+                set: { if $0 { picked.insert(friend.id) } else { picked.remove(friend.id) } })) {
+                HStack(spacing: 12) {
+                    Avatar(name: friend.name)
+                    Text(friend.name)
+                }
+            }
         }
     }
 }
@@ -160,7 +170,7 @@ struct AccountView: View {
                         LabeledContent("確認番号") { Text(number).monospacedDigit() }.textSelection(.enabled)
                     }
                 } footer: {
-                    Text("友だちに「確認番号」を聞かれたときは、この番号を電話で伝えると、本人だと確かめてもらえます。")
+                    if store.mine != nil { Text("友だちに「確認番号」を聞かれたときは、この番号を電話で伝えると、本人だと確かめてもらえます。") }
                 }
                 Section {
                     LabeledContent("鍵の見張り", value: watch)

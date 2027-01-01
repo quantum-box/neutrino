@@ -209,6 +209,22 @@ pub async fn put(Ctx(state): Ctx<State>, me: Me, Path((room, file)): Path<(Strin
     Ok(Json(json!({})))
 }
 
+/// Whoever left it there took its message back. Safe to repeat. Also after they have gone from the room.
+pub async fn remove(Ctx(state): Ctx<State>, me: Me, Path((room, file)): Path<(String, String)>) -> Api<Value> {
+    if !is_name(&file) {
+        return Err(missing("写真が見つかりません"));
+    }
+    let whose: Option<(String, String)> = query_as("SELECT room_id, user_id FROM files WHERE id = ?").bind(&file).fetch_optional(&state.db).await?;
+    // Whether somebody else has left one there is nobody's business.
+    if whose.is_none_or(|w| w != (room, me.0.id)) {
+        return Ok(Json(json!({})));
+    }
+    // First the photo, so that none is left that nobody knows of.
+    state.files.remove(&file).await.map_err(unkept)?;
+    query("DELETE FROM files WHERE id = ?").bind(&file).execute(&state.db).await?;
+    Ok(Json(json!({})))
+}
+
 /// Few enough for one look: at Cloudflare, each one is a request. The rest is for the next.
 const MOST_AT_ONCE: i64 = 200;
 

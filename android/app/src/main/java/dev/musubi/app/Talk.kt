@@ -43,6 +43,8 @@ class Talk(private val path: String, token: String?) {
         val own: Boolean,
         /** Not everything there could be read, so a message of mine may have arrived unnoticed. */
         val behind: Boolean,
+        /** Somebody has begun a call there and has not said that it is over. */
+        val call: JsonObject? = null,
     )
     @Serializable class State(
         val rooms: Map<String, Chat>, val problem: String? = null,

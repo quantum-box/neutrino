@@ -140,9 +140,6 @@ struct PhotoBubble: View {
         #if os(iOS)
         .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
         #endif
-        .contextMenu {
-            Section(message.date.clock + (message.again ? "・あとから届きました" : "")) { Button("開く", systemImage: "photo", action: open) }
-        }
         .accessibilityLabel("\(mine ? "自分" : store.user(message.senderId).name)、写真\(problem ? "、読み込めませんでした" : "")")
         .accessibilityValue(message.date.clock)
         .task(id: "\(photo.file):\(tries)") { await load() }

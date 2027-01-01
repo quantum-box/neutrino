@@ -20,6 +20,8 @@ val firebase: Map<String, String> = file("google-services.json").takeIf { it.exi
     )
 } ?: emptyMap()
 
+val server = providers.gradleProperty("server").getOrElse("http://10.0.2.2:8787")
+
 android {
     namespace = "dev.musubi.app"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -34,7 +36,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         // The emulator reaches this Mac at 10.0.2.2. For a real phone: ./gradlew installDebug -Pserver=http://...
         firebase.forEach { (name, value) -> resValue("string", name, value) }
-        buildConfigField("String", "SERVER", "\"${providers.gradleProperty("server").getOrElse("http://10.0.2.2:8787")}\"")
+        buildConfigField("String", "SERVER", "\"$server\"")
+        // Whose links open the app.
+        manifestPlaceholders["linkHost"] = uri(server).host
     }
     buildFeatures { compose = true; buildConfig = true; resValues = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -53,6 +57,8 @@ dependencies {
     // Reads and draws QR codes on the phone itself.
     implementation("com.google.zxing:core:3.6.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Calls from one phone to the other.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.google.firebase:firebase-messaging:26.0.3")

@@ -252,7 +252,7 @@ private const val aboutCode = "すべての端末をなくしたとき、この�
             else Fact("使えるようになる時刻", "${restart.readyAt.day} ${restart.readyAt.clock}")
             Act("やめる", isDangerous = true, enabled = !work.busy) { stopping = true }
         }
-        Part("前の端末がある", "前の端末でアカウントの画面から「スマホを替える・なくした」→「新しい端末を追加」を開き、この QR コードを読み取ってください。") {
+        Part("前の端末がある", "前の端末でアカウントの画面から「スマホを替える・なくした」→「新しい端末を追加」を開き、この QR コードを読み取ってください。前の端末のカメラアプリで読み取っても開きます。") {
             if (device != null) Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
                 QrCode(DeviceCode.text(device), "この端末の QR コード")
                 CopyButton(DeviceCode.text(device), "端末のコードをコピー")
@@ -498,13 +498,13 @@ private enum class DevicesPart { Add, Code }
     }
 }
 
-@Composable fun AddDeviceScreen() {
+@Composable fun AddDeviceScreen(opened: String?) {
     val nav = LocalNav.current
-    AddDevicePage { nav.back() }
+    AddDevicePage(opened) { nav.back() }
 }
 
-/** Reads the code of a new device and signs for it. */
-@Composable private fun AddDevicePage(onBack: () -> Unit) {
+/** Reads the code of a new device and signs for it. [opened]: the key from a link that opened the app. */
+@Composable private fun AddDevicePage(opened: String? = null, onBack: () -> Unit) {
     val store = LocalStore.current
     val context = LocalContext.current
     val work = rememberLasting()
@@ -520,6 +520,7 @@ private enum class DevicesPart { Add, Code }
         if (device.active) throw ApiError(1, "この端末は、もう追加されています。")
         found = device
     }
+    LaunchedEffect(opened) { if (opened != null) work.run { lookUp(opened) } }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) work.run { lookUp(withContext(Dispatchers.Default) { deviceKey(context, uri) } ?: throw ApiError(1, "端末を追加する QR コードが見つかりませんでした。")) }
     }
@@ -540,7 +541,8 @@ private enum class DevicesPart { Add, Code }
         Text("新しい端末でログインすると、QR コードが出ます。追加できるのは、自分の手元にある端末だけです。人から送られてきたコードは、絶対に使わないでください。", color = LocalColors.current.quiet)
     }
     found?.let { device ->
-        Confirm("この${device.name}を追加しますか？", "${device.addedAt.day} ${device.addedAt.clock}にログインした端末です。追加すると、この端末と同じように、あなたのトークを読み書きできます。今の端末を手放すときは、先にログアウトしてください。",
+        Confirm("この${device.name}を追加しますか？", "${device.addedAt.day} ${device.addedAt.clock}にログインした端末です。追加すると、この端末と同じように、あなたのトークを読み書きできます。今の端末を手放すときは、先にログアウトしてください。" +
+            if (opened == null) "" else "人から送られてきたリンクで開いたときは、追加しないでください。",
             "追加する", onNo = { found = null }) {
             work.run {
                 if (!confirmOwner("新しい端末を追加します")) { text = ""; return@run }
@@ -644,7 +646,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         null -> {}
     }
     FormPage("アカウント", { nav.back() }) {
-        Part(footer = "友だちに「確認番号」を聞かれたときは、この番号を電話で伝えると、本人だと確かめてもらえます。") {
+        Part(footer = if (store.mine == null) null else "友だちに「確認番号」を聞かれたときは、この番号を電話で伝えると、本人だと確かめてもらえます。") {
             Fact("名前", store.me?.name ?: "")
             Fact("ID", "@${store.me?.handle ?: ""}")
             store.mine?.let { Fact("確認番号", it.number) }
@@ -739,7 +741,10 @@ private enum class AccountPart { Devices, Logins, Delete }
             if (store.keys?.google == true) Fact("Google アカウント", "使えます")
             if (store.keys?.tachyon == true) Fact("TACHYON アカウント", "使えます")
             else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
+            if (store.keys?.apple == true) Fact("Apple Account", "iPhone や Mac で使えます")
         }
+        // Without SMS, nobody could finish what this begins.
+        if (methods?.phone == false) return@FormPage Text("電話番号でのログインは、まだ使えません。", color = LocalColors.current.quiet)
         Text(if (phone == null) "番号を登録" else "番号を変える", Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         if (changing) PhoneProof("新しい番号を確かめます。") { ticket ->
             lasting.async { store.addLogin(ticket) }.await()

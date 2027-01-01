@@ -3,6 +3,7 @@ package dev.musubi.app
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.time.LocalDate
@@ -74,6 +75,9 @@ class Store {
     var typing: Map<String, Typing> by mutableStateOf(emptyMap())
         private set
     var online by mutableStateOf(true)
+        private set
+    /** Since when there has been no connection, if there is none now. */
+    var brokenAt by mutableLongStateOf(now())
         private set
     var error: String? by mutableStateOf(null)
     /** The invite link that opened the app, kept through sign-up until it is shown. */
@@ -320,6 +324,7 @@ class Store {
     /** Takes this device off my list, then forgets everything on it. If my list is in doubt, it
      * can only end the sign-in. */
     suspend fun signOut() {
+        Calls.hang()
         val account = account ?: return
         if (Secrets.start(account) != null) {
             // My new beginning may have taken effect unnoticed. Then its code must be shown first.
@@ -394,6 +399,7 @@ class Store {
     }
 
     private fun close() {
+        Calls.reset()
         saving?.cancel()
         retrying?.cancel()
         looking?.cancel()
@@ -412,7 +418,7 @@ class Store {
         friends = emptyList(); requests = emptyList(); joined = emptyList(); rooms = emptyList()
         chats = emptyMap(); keptPlans = emptyMap(); keptTasks = emptyMap(); listed = emptyList(); waitingFor = emptyMap(); seen = emptyMap()
         told.clear(); written.clear(); namedDesk = null
-        messages = emptyMap(); outgoing = emptyList(); photos = emptyList(); typing = emptyMap(); drafts = emptyMap()
+        messages = emptyMap(); replying = emptyMap(); jump = null; outgoing = emptyList(); photos = emptyList(); typing = emptyMap(); drafts = emptyMap()
         savedDrafts = emptyMap(); shown.clear(); hasEarlier = emptySet()
     }
 
@@ -998,6 +1004,7 @@ class Store {
         var wait = 1L
         // Nothing goes out before this has looked at what has arrived.
         online = false
+        brokenAt = now()
         if (synced && talk?.isStopped == false) maybe { reload() }
         while (true) {
             coroutineContext.ensureActive()
@@ -1037,7 +1044,10 @@ class Store {
                 }
             }
             // Another run may have taken over already.
-            if (socket === live) online = false
+            if (socket === live) {
+                if (online) brokenAt = now()
+                online = false
+            }
             coroutineContext.ensureActive()
             if (this.token == null) break
             delay(wait * 1000)
@@ -1228,14 +1238,21 @@ class Store {
     /** Puts what the vault has on screen. */
     private fun show(roomId: String) {
         val vault = vault ?: return
-        val page = maybe { vault.page(roomId, shown[roomId] ?: 50) } ?: return checkVault()
+        put(roomId, maybe { vault.page(roomId, shown[roomId] ?: 50) } ?: return checkVault())
+    }
+
+    private fun put(roomId: String, page: Vault.Page) {
         messages = messages + (roomId to page.messages)
+        // Nobody answers what was taken back meanwhile.
+        replying[roomId]?.let { about -> if (page.messages.any { it.id == about.id && it.kind == "unsent" }) replying = replying - roomId }
         hasEarlier = if (page.more) hasEarlier + roomId else hasEarlier - roomId
     }
 
     fun open(roomId: String?) {
         openRoom = roomId
         if (roomId == null) return
+        // Back to where I stopped reading, unless that is very far.
+        room(roomId)?.unread?.let { if (it > 30) shown[roomId] = maxOf(shown[roomId] ?: 50, minOf(it, 500) + 20) }
         show(roomId)
         // Otherwise it is marked once everything new has arrived.
         if (online && ready && !syncing) scope.launch { markRead(roomId) }
@@ -1245,6 +1262,31 @@ class Store {
         shown[roomId] = (shown[roomId] ?: 50) + 100
         show(roomId)
     }
+
+    /** Whether a message is on screen now, or could be brought there. */
+    fun reach(roomId: String, seq: Long): Boolean {
+        if (messages[roomId]?.any { it.seq == seq } == true) return true
+        val page = maybe { (vault ?: return false).page(roomId, shown[roomId] ?: 50, seq) } ?: return false.also { checkVault() }
+        shown[roomId] = maxOf(50, page.messages.size)
+        put(roomId, page)
+        return page.messages.any { it.seq == seq }
+    }
+
+    /** What a chat should show as soon as it is open. */
+    class Jump(val room: String, val seq: Long)
+    var jump: Jump? by mutableStateOf(null)
+
+    /** Looks on this device alone: the server cannot read any of it. */
+    suspend fun search(words: String): List<Hit> {
+        val vault = vault ?: return emptyList()
+        val without = listOfNotNull(desk?.id)
+        val hits = withContext(Dispatchers.IO) { maybe { vault.search(words, without) } }
+        if (hits == null) checkVault()
+        return hits.orEmpty().filter { room(it.roomId) != null }
+    }
+
+    /** Everything that came while the app was closed is here. */
+    val isCaughtUp: Boolean get() = synced && !catchingUp
 
     /** Fetches everything new in all chats and opens it. */
     private suspend fun sync() {
@@ -1379,6 +1421,8 @@ class Store {
         showAll()
         arrange()
         Reminders.set(plans, tasks)
+        // Where I want no notice, nothing rings either.
+        Calls.look(rooms.filter { it.kind == "direct" && it.muted != true && stop(it) == null }.mapNotNull { chats[it.id]?.call })
         saveSoon()
         openRoom?.let { scope.launch { markRead(it) } }
     }
@@ -1407,6 +1451,7 @@ class Store {
                 }
                 saveSoon()
             }
+            "signal" -> Calls.heard(event.call ?: return, event.bytes ?: return)
             "typing" -> {
                 val room = room(roomId) ?: return
                 if (room.isSecretary) return
@@ -1430,29 +1475,58 @@ class Store {
 
     // Talking
 
+    /** What I am writing an answer to, by room. */
+    var replying: Map<String, Message> by mutableStateOf(emptyMap())
+        private set
+    fun reply(message: Message) { replying = replying + (message.roomId to message) }
+    fun stopReplying(roomId: String) { replying = replying - roomId }
+
+    /** What was typed, as an answer if it is one. */
+    fun say(text: String, roomId: String) {
+        val about = replying[roomId]
+        if (send(if (about == null) text else plain.encodeToString(NewReply(about.clientId, about.senderId, text)), roomId, if (about == null) "" else NewReply.KIND)) stopReplying(roomId)
+    }
+
+    @Serializable private class React(val to: String, val of: String, val emoji: String?)
+    /** `null` takes the last one back. */
+    suspend fun react(emoji: String?, message: Message) = attempt { post("react", React(message.clientId, message.senderId, emoji), message.roomId) }
+
+    /** Erases it on every device that hears of it. */
+    suspend fun unsend(message: Message) = attempt {
+        post("unsend", mapOf("to" to message.clientId), message.roomId)
+        // Without its key nobody can open the photo any more. The server need not keep it either.
+        message.photo?.let { photo -> maybe { Api.call<Empty>("DELETE", "/v1/mls/rooms/${message.roomId}/files/${photo.file}", token) } }
+    }
+
     /** Kept on this device before anything else, so that it cannot get lost on the way. */
-    fun send(body: String, roomId: String) {
-        if (roomId == desk?.id && body.points > MOST_ASKED) { error = TOO_LONG; return }
-        val item = Outgoing(UUID.randomUUID().toString(), roomId, body, now())
+    fun send(body: String, roomId: String, kind: String = ""): Boolean {
+        if (roomId == desk?.id && body.points > MOST_ASKED) { error = TOO_LONG; return false }
+        val item = Outgoing(UUID.randomUUID().toString(), roomId, body, now(), kind = kind)
         try {
             openVault()
             (vault ?: throw KeyError("vault")).queue(item)
         } catch (e: Exception) {
             checkVault()
             error = e.message
-            return
+            return false
         }
         outgoing = outgoing + item
-        savedDrafts = savedDrafts - roomId
-        drafts = drafts - roomId
+        if (kind != Sticker.KIND) {
+            savedDrafts = savedDrafts - roomId
+            drafts = drafts - roomId
+        }
         scope.launch { flush() }
         scope.launch { Reminders.askOnce() }
+        return true
     }
+
+    /** Whatever is being written stays there. */
+    fun send(sticker: Sticker, roomId: String) = send(sticker.body, roomId, Sticker.KIND)
 
     val hasUnsent: Boolean get() = outgoing.isNotEmpty() || drafts.values.any { it.isNotEmpty() }
 
     fun retry(item: Outgoing) {
-        val new = Outgoing(UUID.randomUUID().toString(), item.roomId, item.body, now())
+        val new = Outgoing(UUID.randomUUID().toString(), item.roomId, item.body, now(), kind = item.kind)
         val vault = vault ?: return
         if (outgoing.none { it.id == item.id }) return
         try { vault.renew(item.id, new.id, new.createdAt) } catch (e: Exception) {
@@ -1512,7 +1586,7 @@ class Store {
                 }
                 try {
                     trust(item.roomId)
-                    talk.send(item.id, item.body, item.roomId, partners[item.roomId], desk = item.roomId == deskId)
+                    talk.send(item.id, item.body, item.roomId, partners[item.roomId], kind = item.kind, desk = item.roomId == deskId)
                     if (vault !== this.vault) return
                     waitingFor = waitingFor - item.roomId
                     partners[item.roomId]?.let { maybe { people.choose(listOf(it)) } }
@@ -1776,11 +1850,23 @@ class Store {
         maybe { reload() }
     }
 
+    /** That a call begins, or how it ended. The same [id] again is the same message. */
+    suspend fun sayCall(kind: String, id: String, text: String, room: String) = postText(kind, text, room, listOf(id))
+
     // Photos
 
     fun send(picture: Picture, room: String) { photos = photos + SendingPhoto(room, picture); sendPhotos() }
     fun retry(item: SendingPhoto) { change(item.id) { it.copy(held = false) }; sendPhotos() }
-    fun discard(item: SendingPhoto) { photos = photos.filter { it.id != item.id } }
+    fun discard(item: SendingPhoto) {
+        val last = photos.firstOrNull { it.id == item.id } ?: return
+        photos = photos.filter { it.id != item.id }
+        scope.launch { takeBack(last) }
+    }
+    /** Nobody will ever ask for its file. Once its message was tried, that may have arrived after all, and then it is needed. */
+    private suspend fun takeBack(item: SendingPhoto) {
+        val sealed = item.sealed ?: return
+        if (item.tries.isEmpty()) maybe { Api.call<Empty>("DELETE", "/v1/mls/rooms/${item.roomId}/files/${sealed.photo.file}", token) }
+    }
     private fun change(id: String, work: (SendingPhoto) -> SendingPhoto) { photos = photos.map { if (it.id == id) work(it) else it } }
 
     /** One after another, in the order they were chosen. */
@@ -1812,7 +1898,7 @@ class Store {
             change(item.id) { it.copy(isAtServer = true) }
         }
         // Taken back, or signed out, in the meantime.
-        if (photos.none { it.id == item.id }) return
+        if (photos.none { it.id == item.id }) return takeBack(item.copy(sealed = sealed))
         val tries = item.tries + UUID.randomUUID().toString()
         change(item.id) { it.copy(tries = tries) }
         withContext(Dispatchers.IO) { Photos.keep(sealed.data, sealed.photo.file) }
@@ -2048,6 +2134,9 @@ class Store {
         return when (message.kind) {
             "" -> message.body
             "photo" -> "写真"
+            Sticker.KIND -> message.sticker?.let { Sticker.words(it) } ?: "スタンプ"
+            "unsent" -> "${who}がメッセージの送信を取り消しました"
+            "call" -> message.call?.text(message.senderId == me?.id) ?: "通話"
             "shown" -> {
                 val count = maybe { plain.decodeFromString<Map<String, Int>>(message.body)["count"] }
                 "${who}が、このトークの会話${count?.let { "${it}件" } ?: ""}を AI に渡しました"

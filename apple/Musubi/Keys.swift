@@ -165,21 +165,31 @@ enum Keys {
     }
 }
 
-/// A device's own code, shown on a device that waits to be let in. Deliberately not an invite
-/// link: it is only read on the screen for adding a device, never from outside the app.
+/// A device's own code, shown on a device that waits to be let in. A link, so that the camera of
+/// the phone can read it too. It only leads to the question whether to add that device.
 enum DeviceCode {
-    static func text(_ key: String) -> String { "musubi-device:\(key)" }
+    static func text(_ key: String) -> String { "\(API.base.absoluteString)/d#\(key)" }
     static func key(in text: String) -> String? {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: /musubi-device:([0-9a-f]{64})/).map { String($0.1) }
+        text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: /(?:musubi-device:|https?:\/\/[^\/\s?#]+\/d#)([0-9a-f]{64})/).map { String($0.1) }
     }
 }
 
-/// The code that a bot shows until somebody has added it. Like a device's, it is only read on the
-/// screen for that, never from outside the app.
+/// The code that a bot shows until somebody has added it, alone or in a link. The secret in it is
+/// behind the #, which never reaches the server.
 enum BotCode {
     static func find(in text: String) -> String? {
-        let code = text.filter { !$0.isWhitespace }.uppercased()
-        return code.wholeMatch(of: /MUSUBI-BOT:[0-9A-F]{320}/) == nil ? nil : code
+        text.filter { !$0.isWhitespace }.uppercased()
+            .wholeMatch(of: /(?:MUSUBI-BOT:|HTTPS?:\/\/[^\/?#]+\/B#)([0-9A-F]{320})/).map { "MUSUBI-BOT:\($0.1)" }
+    }
+}
+
+/// A device or a bot whose link opened the app. Nothing is added before the owner agrees.
+enum OpenedCode: Hashable, Sendable {
+    case device(String), bot(String)
+
+    init?(_ url: URL) {
+        let text = url.absoluteString
+        if let key = DeviceCode.key(in: text) { self = .device(key) } else if let code = BotCode.find(in: text) { self = .bot(code) } else { return nil }
     }
 }
 

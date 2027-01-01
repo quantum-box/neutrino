@@ -44,6 +44,15 @@ spec:
         # Who a "Sign in with Apple" token has to be made out to. It is in every copy of the app.
         - name: APPLE_BUNDLE_ID
           value: com.quantumbox.neutrino
+        # With the ID above, the app that opens this server's links. Not a secret, only not ours to print here.
+        - name: APPLE_TEAM_ID
+          valueFrom:
+            secret: neutrino/APPLE_TEAM_ID
+        # The same for Android: the app, and the fingerprint of the key that signs the trial builds. Both are in every copy of it.
+        - name: ANDROID_PACKAGE
+          value: com.quantumbox.neutrino
+        - name: ANDROID_CERTS
+          value: "22:5E:32:58:87:73:2E:4E:EB:96:BF:D2:9B:E9:49:2B:55:15:2D:1A:FD:B2:2C:13:A1:BE:86:F5:6B:F9:6D:9B"
         # The same for "Sign in with Google": the web client's ID, which Google shows to anybody. Not its secret.
         - name: GOOGLE_CLIENT_ID
           value: 8983716058-08o1mf5o8qr7n685ivih3vu86s7qbhpm.apps.googleusercontent.com

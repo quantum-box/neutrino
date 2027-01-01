@@ -198,6 +198,144 @@ fn a_photo_is_said_like_anything_else_and_keeps_its_key_to_itself() {
     assert_eq!(pad.room(&room)["last"]["photo"], last["photo"]);
 }
 
+/// It says only which one it is, and waits in the queue like a text.
+#[test]
+fn a_sticker_is_said_like_anything_else() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let with = hana.direct.get(&room).cloned();
+    let text = r#"{"id":"thanks"}"#;
+    hana.write(&room, "0", "着いたよ").unwrap();
+    hana.vault().queue_as("1", &room, "sticker", text, start_time()).unwrap();
+    // The answer got lost, so the app sends it again.
+    for _ in 0..2 {
+        hana.talk().send("1", &room, with.as_deref(), "sticker", text).unwrap();
+    }
+    assert!(hana.vault().outgoing().unwrap().is_empty());
+    assert!(hana.talk().send("2", &room, with.as_deref(), "sticker", r#"{"id":"<b>"}"#).is_err());
+    assert!(taro.sync().is_none());
+    assert_eq!(taro.screen(&room).into_iter().filter(|t| t != "[added]").collect::<Vec<_>>(), ["着いたよ", "[sticker]"]);
+    let seen = taro.room(&room);
+    assert_eq!((&seen["last"]["sticker"], &seen["last"]["body"], &seen["unread"]), (&json!("thanks"), &json!(""), &json!(2)));
+}
+
+/// Everywhere but in what it is about, a reply is a text. The words it answers are never the sender's to choose.
+#[test]
+fn a_reply_shows_what_it_is_about_as_this_device_knows_it() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    hana.write(&room, "1", "何時に着く？").unwrap();
+    assert!(taro.sync().is_none());
+    let (h, t) = (hana.a.id.clone(), taro.a.id.clone());
+    let reply = |to: &str, of: &str, text: &str| json!({ "to": to, "of": of, "text": text }).to_string();
+    let with = taro.direct.get(&room).cloned();
+    taro.vault().draft(&room, "7時").unwrap();
+    taro.vault().queue_as("2", &room, "reply", &reply("1", &h, "7時"), start_time()).unwrap();
+    assert_eq!(taro.vault().drafts().unwrap(), json!({}));
+    taro.talk().send("2", &room, with.as_deref(), "reply", &reply("1", &h, "7時")).unwrap();
+    assert!(taro.vault().outgoing().unwrap().is_empty());
+    // One that names the wrong person, and one about nothing.
+    taro.talk().send("3", &room, with.as_deref(), "reply", &reply("1", &t, "うそ")).unwrap();
+    assert!(taro.talk().send("4", &room, with.as_deref(), "reply", &reply("1", &h, " ")).is_err());
+    assert!(hana.sync().is_none());
+    let page = hana.vault().page(&room, 10).unwrap().0;
+    let (good, bad) = (&page[page.len() - 2], &page[page.len() - 1]);
+    assert_eq!((&good["kind"], &good["body"]), (&json!(""), &json!("7時")));
+    assert_eq!((&good["reply"]["kind"], &good["reply"]["body"], &good["reply"]["of"]), (&json!(""), &json!("何時に着く？"), &json!(h)));
+    assert_eq!((&bad["reply"]["seq"], &bad["reply"]["body"]), (&Value::Null, &json!("")));
+    assert_eq!(hana.room(&room)["unread"], 2);
+}
+
+#[test]
+fn the_last_reaction_of_a_person_counts_and_rings_nowhere() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    hana.write(&room, "1", "合格した！").unwrap();
+    assert!(taro.sync().is_none());
+    let (h, t) = (hana.a.id.clone(), taro.a.id.clone());
+    let react = |emoji: Option<&str>| json!({ "to": "1", "of": h, "emoji": emoji }).to_string();
+    let seen = |a: &mut App| a.vault().page(&room, 10).unwrap().0.iter().find(|m| m["client_id"] == "1").unwrap()["reactions"].clone();
+    let (to_hana, to_taro) = (taro.direct.get(&room).cloned(), hana.direct.get(&room).cloned());
+    taro.talk().now_or_never("2", &room, to_hana.as_deref(), "react", &react(Some("👍")), &[]).unwrap();
+    hana.talk().now_or_never("3", &room, to_taro.as_deref(), "react", &react(Some("❤️")), &[]).unwrap();
+    assert!(hana.sync().is_none() && taro.sync().is_none());
+    for a in [&mut hana, &mut taro] {
+        assert_eq!(seen(a), json!([{ "emoji": "👍", "who": [t] }, { "emoji": "❤️", "who": [h] }]));
+        assert_eq!(a.room(&room)["last"]["body"], "合格した！", "it is not what was said last");
+    }
+    assert_eq!(hana.room(&room)["unread"], 0);
+    let home = w.ok(&hana.a.http.token, "GET", "/v1/home", Value::Null);
+    assert!(home["rooms"].as_array().unwrap().iter().all(|r| r["unread"] == 0));
+    taro.talk().now_or_never("4", &room, to_hana.as_deref(), "react", &react(Some("❤️")), &[]).unwrap();
+    hana.talk().now_or_never("5", &room, to_taro.as_deref(), "react", &react(None), &[]).unwrap();
+    assert!(hana.sync().is_none() && taro.sync().is_none());
+    for a in [&mut hana, &mut taro] {
+        assert_eq!(seen(a), json!([{ "emoji": "❤️", "who": [t] }]));
+    }
+    for bad in ["", "ok", "<b>", "いいね", "👍 👍"] {
+        assert!(taro.talk().send("6", &room, to_hana.as_deref(), "react", &react(Some(bad))).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn what_is_taken_back_is_erased_on_every_device() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    hana.write(&room, "1", "まちがえた").unwrap();
+    hana.write(&room, "2", "こっち").unwrap();
+    assert!(taro.sync().is_none());
+    let h = hana.a.id.clone();
+    let (to_hana, to_taro) = (taro.direct.get(&room).cloned(), hana.direct.get(&room).cloned());
+    taro.talk().send("3", &room, to_hana.as_deref(), "reply", &json!({ "to": "1", "of": h, "text": "え？" }).to_string()).unwrap();
+    taro.talk().send("4", &room, to_hana.as_deref(), "react", &json!({ "to": "1", "of": h, "emoji": "😂" }).to_string()).unwrap();
+    let back = r#"{"to":"1"}"#;
+    assert!(taro.talk().send("5", &room, to_hana.as_deref(), "unsend", back).is_err(), "it is not his");
+    assert!(hana.sync().is_none());
+    assert_eq!(taro.room(&room)["unread"], 2);
+    // The answer got lost, so the app tries again under another id.
+    hana.talk().now_or_never("6", &room, to_taro.as_deref(), "unsend", back, &[]).unwrap();
+    hana.talk().now_or_never("7", &room, to_taro.as_deref(), "unsend", back, &["6".into()]).unwrap();
+    assert!(hana.sync().is_none() && taro.sync().is_none());
+    for a in [&mut hana, &mut taro] {
+        assert_eq!(a.screen(&room).into_iter().filter(|t| t != "[added]" && t != "[people]").collect::<Vec<_>>(), ["[unsent]", "こっち", "え？"]);
+        let page = a.vault().page(&room, 10).unwrap().0;
+        assert_eq!(page.last().unwrap()["reply"]["kind"], "unsent");
+        assert!(page.iter().all(|m| m["reactions"].is_null()));
+        assert!(!serde_json::to_string(&page).unwrap().contains("まちがえた"));
+        assert!(a.vault().search("まちがえ", &[], 10).unwrap().is_empty());
+    }
+    assert_eq!(taro.room(&room)["unread"], 1);
+}
+
+#[test]
+fn what_was_said_is_found_however_it_is_written() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let long = format!("{}Café のコーヒー{}", "あ".repeat(100), "い".repeat(300));
+    for (id, text) in [("1", "がっこうの前で"), ("2", long.as_str()), ("3", "ＡＢＣ商店")] {
+        hana.write(&room, id, text).unwrap();
+    }
+    assert!(taro.sync().is_none());
+    let mut find = |words: &str| taro.vault().search(words, &[], 10).unwrap().into_iter().map(|h| h.body).collect::<Vec<_>>();
+    assert_eq!(find("ガッコウ"), ["がっこうの前で"]);
+    assert_eq!(find("前　がっこう"), ["がっこうの前で"], "in any order");
+    assert_eq!(find("abc"), ["ＡＢＣ商店"]);
+    assert_eq!(find("ｺｰﾋｰ").len(), 1);
+    let hit = &find("cafe")[0];
+    assert!(hit.starts_with("…") && hit.ends_with("…") && hit.contains("Café のコーヒー") && hit.chars().count() < 130, "{hit}");
+    assert!(find(" ").is_empty() && find("学校").is_empty());
+    assert!(taro.vault().search("abc", &[room.clone()], 10).unwrap().is_empty());
+    // Far back, everything up to there comes with it.
+    let seq = taro.vault().search("がっこう", &[], 10).unwrap()[0].seq;
+    let page = taro.vault().page_from(&room, 1, Some(seq)).unwrap().0;
+    assert!(page.iter().any(|m| m["seq"] == seq) && page.last().unwrap()["body"] == "ＡＢＣ商店");
+}
+
 #[test]
 fn a_message_that_waited_too_long_is_not_sent() {
     let w = Server::start();
@@ -2976,4 +3114,95 @@ fn nobody_waits_for_whoever_is_not_there_any_more() {
     let read = |n: i64| sql::<i64>(&hana, &format!("SELECT COUNT(*) FROM spans WHERE room = '{room}' AND {n} BETWEEN lo AND hi"));
     // What nobody would have seen leaves no gap.
     assert_eq!((read(900), read(901)), (Some(0), Some(1)));
+}
+
+/// The call itself needs two phones: see calls.rs. Here is what stays of it in the chat.
+#[test]
+fn a_call_rings_and_the_chat_remembers_how_it_ended() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let with = hana.direct.get(&room).cloned();
+    hana.write(&room, "0", "電話していい？").unwrap();
+    let call = "0123456789abcdef0123456789abcdef";
+    let invite = json!({ "call": call, "key": "ab".repeat(32), "from": call, "video": true }).to_string();
+    hana.talk().now_or_never("1", &room, with.as_deref(), "call", &invite, &[]).unwrap();
+    assert!(hana.talk().now_or_never("2", &room, with.as_deref(), "call", "{}", &[]).is_err());
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    let open = taro.room(&room)["call"].clone();
+    assert_eq!((&open["text"], &open["room"], &open["sender"]), (&json!(invite), &json!(room), &json!(hana.a.id)));
+    assert_eq!(hana.room(&room)["call"], Value::Null, "nobody's own phones ring");
+    assert_eq!(taro.room(&room)["unread"], 2);
+    let last = taro.room(&room)["last"].clone();
+    assert_eq!((&last["kind"], &last["call"]), (&json!("call"), &json!({ "video": true, "how": null, "secs": 0 })));
+    assert!(!last.to_string().contains("abab"), "the key is no text for anybody");
+
+    // Taro cannot say for her how it ended.
+    let end = json!({ "call": call, "how": "answered", "secs": 65 }).to_string();
+    let back = taro.direct.get(&room).cloned();
+    taro.talk().now_or_never("3", &room, back.as_deref(), "call_end", &json!({ "call": call, "how": "missed", "secs": 0 }).to_string(), &[]).unwrap();
+    assert!(!taro.room(&room)["call"].is_null());
+    hana.talk().now_or_never("4", &room, with.as_deref(), "call_end", &end, &[]).unwrap();
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    for p in [&mut hana, &mut taro] {
+        assert_eq!(p.screen(&room).into_iter().filter(|t| t != "[added]" && t != "[people]").collect::<Vec<_>>(), ["電話していい？", "[call]"]);
+        let view = p.room(&room);
+        assert_eq!((&view["last"]["call"], &view["call"]), (&json!({ "video": true, "how": "answered", "secs": 65 }), &Value::Null));
+    }
+    assert_eq!(taro.room(&room)["unread"], 2, "that it is over is no news");
+
+    // Another device of hers has it from the history.
+    let mut pad = another(&w, &hana, "pad", None, &[]);
+    relist(&w, &mut hana);
+    pad.sync();
+    hana.sync();
+    assert!(pad.sync().is_none());
+    assert_eq!(pad.room(&room)["last"]["call"]["secs"], 65);
+}
+
+/// Whichever server it is: what a phone says about a call reaches the phones of the other one, and only those.
+#[test]
+fn what_is_said_about_a_call_arrives_live() {
+    use tungstenite::{Message, client::IntoClientRequest, stream::MaybeTlsStream};
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    let mut lines = [&hana, &taro].map(|p| {
+        let mut request = format!("{}/v1/ws", p.a.http.base.replacen("http", "ws", 1)).into_client_request().unwrap();
+        request.headers_mut().insert("authorization", format!("Bearer {}", p.a.http.token).parse().unwrap());
+        let (mut line, _) = tungstenite::connect(request).unwrap();
+        // It begins with a word from the server, and from then on hears everything.
+        line.read().unwrap();
+        let MaybeTlsStream::Plain(tcp) = line.get_ref() else { unreachable!() };
+        tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        line
+    });
+    let call = "0123456789abcdef0123456789abcdef";
+    w.ok(&hana.a.http.token, "POST", &format!("/v1/mls/rooms/{room}/signals"), json!({ "call": call, "bytes": "c2VhbGVk" }));
+    let [at_hana, at_taro] = lines.each_mut().map(|line| {
+        std::iter::from_fn(|| line.read().ok()).filter_map(|m| match m {
+            Message::Text(t) => serde_json::from_str::<Value>(&t).ok(),
+            _ => None,
+        }).find(|e| e["type"] == "signal")
+    });
+    assert_eq!(at_taro, Some(json!({ "type": "signal", "room_id": room, "call": call, "bytes": "c2VhbGVk" })));
+    assert_eq!(at_hana, None, "it knows what it said");
+    assert!(w.ok(&hana.a.http.token, "GET", "/v1/calls/servers", Value::Null).to_string().contains("stun:"));
+}
+
+/// Both tap before they have heard of the other's call. Each has to see the other's, whichever came last.
+#[test]
+fn when_both_call_at_once_each_sees_the_call_of_the_other() {
+    let w = Server::start();
+    let (mut hana, mut taro) = (App::new(&w, "hana", "09000000001"), App::new(&w, "taro", "09000000002"));
+    let room = befriend(&w, &mut hana, &mut taro, "taro");
+    hana.write(&room, "0", "電話していい？").unwrap();
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    let invite = |c: &str| json!({ "call": c.repeat(32), "key": "ab".repeat(32), "from": c.repeat(32), "video": false }).to_string();
+    for (p, c) in [(&mut hana, "1"), (&mut taro, "2")] {
+        let with = p.direct.get(&room).cloned();
+        p.talk().now_or_never(c, &room, with.as_deref(), "call", &invite(c), &[]).unwrap();
+    }
+    assert!(taro.sync().is_none() && hana.sync().is_none());
+    assert_eq!((&hana.room(&room)["call"]["text"], &taro.room(&room)["call"]["text"]), (&json!(invite("2")), &json!(invite("1"))));
 }

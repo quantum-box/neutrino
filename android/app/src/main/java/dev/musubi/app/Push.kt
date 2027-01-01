@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -119,14 +120,16 @@ object Push {
 
     private fun ring(session: Session, note: Note) {
         val fixed = Line(note.n, came = now())
-        if (Place.isSet(Reminders.HIDES)) return add(note.room, fixed, null)
+        // Only what it says about a call is of use then.
+        val hides = Place.isSet(Reminders.HIDES)
+        if (hides) add(note.room, fixed, null)
         val glance = Glance(session)
         val answer = CompletableFuture<Glance.Answer>()
         thread { answer.complete(glance.read(note)) }
         fun wait(ms: Long) = try { answer.get(ms, TimeUnit.MILLISECONDS) } catch (_: TimeoutException) { null }
         // On a slow line the fixed text comes first, and stays if this is ended in the middle.
         var isLate = false
-        val said = wait(3000) ?: run {
+        val said = if (hides) wait(7000) else wait(3000) ?: run {
             isLate = true
             add(note.room, fixed, null)
             // The system lists a notification only a moment after it was given one.
@@ -137,11 +140,19 @@ object Push {
         // Signed out meanwhile, or somebody else is here now.
         if (Secrets.session?.token != session.token) return forgetRoom(note.room)
         when (said) {
-            is Glance.Answer.Words -> add(note.room, fixed.copy(who = said.who, body = said.body, at = said.at), said.group, onlyIfShown = isLate)
+            is Glance.Answer.Words -> if (said.rings) {
+                forgetLine(note)
+                lasting.launch { Calls.expect(Calls.Expected(note.room, said.who.takeIf { !hides }, said.call?.video == true) { missed(note.room, note.n, said.who, said.body) }) }
+            } else if (!hides) add(note.room, fixed.copy(who = said.who, body = said.body, at = said.at), said.group, onlyIfShown = isLate)
             Glance.Answer.Known -> keepOnly { room, line -> room != note.room || line.n != note.n }
-            Glance.Answer.Nothing, null -> add(note.room, fixed, null, onlyIfShown = isLate)
+            Glance.Answer.Nothing, null -> if (!hides) add(note.room, fixed, null, onlyIfShown = isLate)
         }
     }
+
+    private fun forgetLine(note: Note) = keepOnly { room, line -> room != note.room || line.n != note.n }
+
+    /** It rang here, and nobody answered. */
+    fun missed(room: String, n: Long, who: String, body: String) = add(room, Line(n, who, body, now(), now()), null)
 
     // What is shown: one notification for each chat
 

@@ -7,6 +7,18 @@
     <!-- Reminders of plans have to come on time. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <!-- Calls: the microphone, headphones, ringing, and going on while another app is in front. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -33,6 +45,17 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="musubi" />
             </intent-filter>
+            <!-- What the QR codes point to. The server names this app and the key that signs it, so no other app can claim them. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="${linkHost}" />
+                <data android:pathPrefix="/i/" />
+                <data android:path="/d" />
+                <data android:path="/b" />
+            </intent-filter>
         </activity>
         <!-- Nothing is told to Google before the person allows notifications. -->
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
@@ -41,6 +64,7 @@
         <service android:name=".Push$Service" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
+        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="phoneCall|microphone" />
         <receiver android:name=".Reminders$Bell" android:exported="false" />
         <receiver android:name=".Reminders$Restart" android:exported="true">
             <intent-filter>

@@ -126,11 +126,20 @@ final class Vault: Sendable {
 
     // MARK: What is in it
 
-    func page(_ room: String, limit: Int) throws -> (messages: [Message], more: Bool) {
-        struct Input: Encodable { let room: String, limit: Int }
+    /// `from`: at least everything from this place on.
+    func page(_ room: String, limit: Int, from: Int64? = nil) throws -> (messages: [Message], more: Bool) {
+        struct Input: Encodable { let room: String, limit: Int, from: Int64? }
         struct Output: Decodable { let messages: [Message], more: Bool }
-        let page: Output = try ask("page", Input(room: room, limit: limit))
+        let page: Output = try ask("page", Input(room: room, limit: limit, from: from))
         return (page.messages, page.more)
+    }
+
+    /// The newest texts with all of these words.
+    func search(_ words: String, without: [String]) throws -> [Hit] {
+        struct Input: Encodable { let words: String, without: [String], limit: Int }
+        struct Output: Decodable { let hits: [Hit] }
+        let output: Output = try ask("search", Input(words: words, without: without, limit: 100))
+        return output.hits
     }
 
     func keep(_ home: Home) throws {
@@ -138,8 +147,8 @@ final class Vault: Sendable {
     }
 
     func queue(_ item: Outgoing) throws {
-        struct Input: Encodable { let id: String, room: String, body: String, at: Int64 }
-        let _: Empty = try ask("queue", Input(id: item.id, room: item.roomId, body: item.body, at: item.createdAt))
+        struct Input: Encodable { let id: String, room: String, body: String, at: Int64, kind: String }
+        let _: Empty = try ask("queue", Input(id: item.id, room: item.roomId, body: item.body, at: item.createdAt, kind: item.kind))
     }
     func hold(_ id: String) throws { let _: Empty = try ask("hold", ["id": id]) }
     /// To send it after all. The old id may still arrive, so it goes out under a new one.
@@ -170,6 +179,9 @@ final class Vault: Sendable {
         let output: Output = try call("", "open_photo", Input(photo: photo, sealed: sealed))
         return output.jpeg
     }
+
+    /// Something happened about a call. The answer is what to do, and what to show.
+    static func call<Answer: Decodable>(_ event: some Encodable) throws -> Answer { try call("", "call", ["event": event]) }
 
     /// The encrypted chats in this file.
     func talk(token: String?, person: String, device: String) async throws -> Talk {

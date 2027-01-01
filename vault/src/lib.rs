@@ -2,12 +2,16 @@
 //! the last known home screen. One encrypted file, and every step is saved whole or not at all.
 
 pub mod audit;
+pub mod calls;
 pub mod cards;
 pub mod desk;
 pub mod ffi;
 pub mod history;
 pub mod photos;
+pub mod replies;
 pub mod resend;
+pub mod search;
+pub mod stickers;
 pub mod talk;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as Cell};
@@ -15,8 +19,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use calls::CALL;
 use cards::Card;
 use photos::{PHOTO, Photo};
+use replies::{REPLY, Reply};
+use stickers::{STICKER, Sticker};
 
 use e2ee::{device::Device, server::Server};
 
@@ -91,7 +98,9 @@ CREATE TABLE outgoing (
   body TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   -- Waits for the person to decide, not for the network.
-  held INTEGER NOT NULL DEFAULT 0
+  held INTEGER NOT NULL DEFAULT 0,
+  -- Empty for a text, or `sticker` or `reply`.
+  kind TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE drafts (room TEXT PRIMARY KEY, text TEXT NOT NULL);
 ";
@@ -103,6 +112,8 @@ pub struct Outgoing {
     pub body: String,
     pub created_at: i64,
     pub held: bool,
+    /// Empty for a text, or `sticker` or `reply`.
+    pub kind: String,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq, Clone, Copy)]
@@ -148,8 +159,13 @@ impl Vault {
             }
             _ => return Err(Error::Newer),
         };
+        // Files from before there were stickers.
+        if !tx.column_exists(None, "outgoing", "kind")? {
+            tx.execute_batch("ALTER TABLE outgoing ADD COLUMN kind TEXT NOT NULL DEFAULT ''")?;
+        }
         tx.execute_batch(history::TABLES)?;
         tx.execute_batch(resend::TABLES)?;
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS opened_unsend ON opened(room) WHERE kind = 'unsend'")?;
         // For a while, on test devices only, this had no `id`.
         if tx.table_exists(None, "ledger_faults")? && !tx.column_exists(None, "ledger_faults", "id")? {
             tx.execute_batch("DROP TABLE ledger_faults")?;
@@ -179,11 +195,11 @@ impl Vault {
         Ok(Self(db))
     }
 
-    /// The message, photo, poll or plan at this place, if it is one from somebody else.
+    /// The message, photo, sticker, call, poll or plan at this place, if it is one from somebody else.
     fn ringing(&self, room: &str, n: i64, me: &str) -> Result<Option<Value>> {
         at_one_moment(&self.0, || {
             let line = self.newest(room, 1, "'gap'", "", false, &cards::all(&self.0, room)?, Some(n));
-            Ok(line?.pop().filter(|m| ["", PHOTO, cards::POLL, cards::PLAN].contains(&m["kind"].as_str().unwrap_or("?")) && m["sender_id"] != me))
+            Ok(line?.pop().filter(|m| ["", PHOTO, STICKER, CALL, cards::POLL, cards::PLAN].contains(&m["kind"].as_str().unwrap_or("?")) && m["sender_id"] != me))
         })
     }
 
@@ -218,9 +234,17 @@ impl Vault {
     pub fn salvage(&mut self, broken: &Path, key: &[u8; 32]) -> Result<()> {
         let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // The order in which texts were written is kept.
-        rescue(broken, key, "outgoing", "n, id, room, body, created_at", |row| {
-            tx.execute("INSERT OR IGNORE INTO outgoing (n, id, room, body, created_at, held) VALUES (?, ?, ?, ?, ?, 1)", row)
+        let mut any = false;
+        rescue(broken, key, "outgoing", "n, id, room, body, created_at, kind", |row| {
+            any = true;
+            tx.execute("INSERT OR IGNORE INTO outgoing (n, id, room, body, created_at, kind, held) VALUES (?, ?, ?, ?, ?, ?, 1)", row)
         })?;
+        if !any {
+            // It may be from before there were stickers. Then it does not say what kind they are.
+            rescue(broken, key, "outgoing", "n, id, room, body, created_at", |row| {
+                tx.execute("INSERT OR IGNORE INTO outgoing (n, id, room, body, created_at, held) VALUES (?, ?, ?, ?, ?, 1)", row)
+            })?;
+        }
         rescue(broken, key, "drafts", "room, text", |row| tx.execute("INSERT OR IGNORE INTO drafts (room, text) VALUES (?, ?)", row))?;
         rescue(broken, key, "opened", "room, seq, id, sender, text, missing, kind, origin, at", |row| {
             tx.execute("INSERT OR IGNORE INTO opened (room, seq, id, sender, text, missing, kind, origin, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
@@ -253,20 +277,38 @@ impl Vault {
 
     /// The newest `limit` messages of a room, oldest first, and whether there are more before them.
     pub fn page(&self, room: &str, limit: i64) -> Result<(Vec<Value>, bool)> {
+        self.page_from(room, limit, None)
+    }
+
+    /// The same, and at least everything from the place `from` on, with a little before it.
+    pub fn page_from(&self, room: &str, limit: i64, from: Option<i64>) -> Result<(Vec<Value>, bool)> {
+        let limit = match from {
+            Some(from) => limit.max(20 + self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq >= ?", params![room, from], |r| r.get::<_, i64>(0))?),
+            None => limit,
+        };
+        let mut reactions = Default::default();
         let mut found = at_one_moment(&self.0, || {
             let cards = cards::all(&self.0, room)?;
-            self.newest(room, limit.saturating_add(1), "'title_again', 'vote', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done'", "", true, &cards, None)
+            reactions = replies::reactions(&self.0, room)?;
+            self.newest(room, limit.saturating_add(1), "'title_again', 'vote', 'react', 'unsend', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'call_end'", "", true, &cards, None)
         })?;
         let more = found.len() as i64 > limit;
         found.truncate(limit as usize);
         found.reverse();
+        for m in &mut found {
+            let what = (m["sender_id"].as_str().unwrap_or("").to_string(), m["client_id"].as_str().unwrap_or("").to_string());
+            // Nothing is left to react to in what was taken back.
+            if m["kind"] != replies::UNSENT && let Some(given) = reactions.get(&what) {
+                m["reactions"] = json!(given);
+            }
+        }
         Ok((found, more))
     }
 
     /// What the list of chats shows: the last thing that somebody said or did.
     /// `me`: my own goodbye says nothing any more once I am back.
     pub fn last(&self, room: &str, me: &str) -> Result<Option<Value>> {
-        let without = "'title_again', 'vote', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'answer', 'shown', 'card_again', 'people', 'added', 'gap'";
+        let without = "'title_again', 'vote', 'react', 'unsend', 'plan_set', 'card_cancel', 'ask_again', 'again', 'task_done', 'answer', 'shown', 'card_again', 'people', 'added', 'gap', 'call_end'";
         at_one_moment(&self.0, || Ok(self.newest(room, 1, without, me, false, &cards::all(&self.0, room)?, None)?.pop()))
     }
 
@@ -306,7 +348,7 @@ impl Vault {
     }
 
     pub fn unread(&self, room: &str, me: &str, read: i64) -> Result<i64> {
-        Ok(self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq > ? AND kind IN ('', 'photo', 'poll', 'plan') AND sender <> ?", params![room, read, me], |r| r.get(0))?)
+        Ok(self.0.query_row("SELECT COUNT(*) FROM opened WHERE room = ? AND seq > ? AND kind IN ('', 'reply', 'photo', 'sticker', 'call', 'poll', 'plan') AND sender <> ?", params![room, read, me], |r| r.get(0))?)
     }
 
     /// `losses`: something without a line of its own gets one, `lost`, if messages are missing before it.
@@ -332,16 +374,24 @@ impl Vault {
                 let (kind, text) = if hidden { ("lost".into(), String::new()) } else { (kind, text) };
                 // Its key is no text for anybody to copy, report or show to the AI.
                 let photo = if kind == PHOTO { Photo::read(&text) } else { None };
+                let sticker = if kind == STICKER { Sticker::read(&text) } else { None };
+                let reply = if kind == REPLY { Reply::read(&text) } else { None };
+                let call = if kind == CALL { self.call_line(room, seq, &sender, &text)? } else { None };
                 let (kind, text) = match (kind.as_str(), &photo) {
                     (PHOTO, None) => ("unknown".into(), String::new()),
-                    (PHOTO, _) => (kind, String::new()),
+                    (STICKER, _) if sticker.is_none() => ("unknown".into(), String::new()),
+                    (CALL, _) if call.is_none() => ("unknown".into(), String::new()),
+                    (PHOTO | STICKER | CALL, _) => (kind, String::new()),
+                    // For everything else it is a text like any other.
+                    (REPLY, _) => reply.as_ref().map_or_else(|| ("unknown".into(), String::new()), |r| (String::new(), r.text.clone())),
                     _ => (kind, text),
                 };
+                let reply = reply.map(|r| replies::quote(&self.0, room, &r)).transpose()?;
                 let hole = if kind == "gap" { resend::hole_at(&self.0, room, seq)? } else { None };
                 let again: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM wanted WHERE room = ? AND seq = ? AND state = 1)", params![room, seq], |r| r.get(0))?;
                 Ok(json!({
                     "hole": hole, "again": again, "seq": seq, "room_id": room, "sender_id": whole(sender)?, "client_id": whole(id)?, "body": whole(text)?,
-                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo,
+                    "created_at": at, "kind": kind, "missing": missing, "card": card, "answer": answers.get(&seq), "photo": photo, "sticker": sticker.map(|s| s.id), "call": call, "reply": reply,
                 }))
             })
             .collect()
@@ -358,18 +408,31 @@ impl Vault {
 
     // ---- not sent yet ----
 
+    /// The kinds that wait for a connection. Everything else goes out at once or not at all.
+    pub const WAITS: [&str; 3] = ["", STICKER, REPLY];
+
     /// Saves what the person sent, before anything goes out. The draft it was typed as goes with it.
     pub fn queue(&mut self, id: &str, room: &str, body: &str, at: i64) -> Result<()> {
+        self.queue_as(id, room, "", body, at)
+    }
+
+    /// The same for a reply, and for a sticker, which leaves the draft alone.
+    pub fn queue_as(&mut self, id: &str, room: &str, kind: &str, body: &str, at: i64) -> Result<()> {
+        if !Self::WAITS.contains(&kind) || !stickers::is_valid(kind, body) || !replies::is_valid(kind, body) {
+            return Err(e2ee::Error::NotAllowed("this cannot wait").into());
+        }
         let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO outgoing (id, room, body, created_at) VALUES (?, ?, ?, ?)", params![id, room, body.replace('\0', ""), at])?;
-        tx.execute("DELETE FROM drafts WHERE room = ?", [room])?;
+        tx.execute("INSERT INTO outgoing (id, room, body, created_at, kind) VALUES (?, ?, ?, ?, ?)", params![id, room, body.replace('\0', ""), at, kind])?;
+        if kind != STICKER {
+            tx.execute("DELETE FROM drafts WHERE room = ?", [room])?;
+        }
         Ok(tx.commit()?)
     }
 
     pub fn outgoing(&self) -> Result<Vec<Outgoing>> {
-        let mut query = self.0.prepare_cached("SELECT id, room, body, created_at, held FROM outgoing ORDER BY n")?;
+        let mut query = self.0.prepare_cached("SELECT id, room, body, created_at, held, kind FROM outgoing ORDER BY n")?;
         let rows = query.query_map([], |r| {
-            Ok(Outgoing { id: r.get(0)?, room_id: r.get(1)?, body: r.get(2)?, created_at: r.get(3)?, held: r.get(4)? })
+            Ok(Outgoing { id: r.get(0)?, room_id: r.get(1)?, body: r.get(2)?, created_at: r.get(3)?, held: r.get(4)?, kind: r.get(5)? })
         })?;
         rows.map(|item| {
             let item = item?;
@@ -378,8 +441,9 @@ impl Vault {
         .collect()
     }
 
-    /// Whatever has arrived in its room is not waiting any more.
+    /// Whatever has arrived in its room is not waiting any more, and what was taken back is erased.
     pub fn settle(&self) -> Result<()> {
+        replies::settle(&self.0)?;
         self.0.execute(
             "DELETE FROM outgoing WHERE EXISTS (SELECT 1 FROM opened o JOIN me ON o.sender = me.account WHERE o.room = outgoing.room AND o.id = outgoing.id)",
             [],

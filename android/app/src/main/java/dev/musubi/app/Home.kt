@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -70,9 +71,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +83,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.Normalizer
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable fun HomeScreen() {
@@ -130,6 +134,15 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     DisposableEffect(place, list) { onDispose { place.index = list.firstVisibleItemIndex; place.offset = list.firstVisibleItemScrollOffset } }
     val search = place.search?.trim() ?: ""
     val rooms = remember(store.rooms, search, me) { plainForm(search).let { word -> store.rooms.filter { !it.isSecretary && plainForm(it.name(me)).contains(word) } } }
+    var hits: List<Hit> by remember { mutableStateOf(emptyList()) }
+    /** What [hits] are for. */
+    var searched by remember { mutableStateOf("") }
+    LaunchedEffect(search) {
+        // Not for every letter.
+        if (search.isNotEmpty()) delay(200)
+        hits = if (search.isEmpty()) emptyList() else store.search(search)
+        searched = search
+    }
     BackHandler(place.search != null) { place.search = null }
 
     Scaffold(Modifier.imePadding(), floatingActionButton = { if (place.search == null) NewChat() }, topBar = {
@@ -158,9 +171,14 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
                     }
                     if ((store.requests.isNotEmpty() || store.joined.isNotEmpty()) && rooms.isNotEmpty()) item("talk") { Heading("トーク") }
                 }
+                if (search.isNotEmpty() && rooms.isNotEmpty() && hits.isNotEmpty()) item("talk") { Heading("トーク") }
                 items(rooms, { "room:${it.id}" }) { RoomRow(it, me) }
-                if (rooms.isEmpty() && store.loaded) {
-                    if (search.isNotEmpty()) item("empty") { Nothing("「$search」は見つかりませんでした", null) }
+                if (search.isNotEmpty() && hits.isNotEmpty()) {
+                    item("said") { Heading("メッセージ") }
+                    items(hits, { "hit:${it.roomId}:${it.seq}" }) { HitRow(it, me) }
+                }
+                if (rooms.isEmpty() && hits.isEmpty() && store.loaded) {
+                    if (search.isNotEmpty()) { if (searched == search) item("empty") { Nothing("「$search」は見つかりませんでした", null) } }
                     else if (store.requests.isEmpty()) item("empty") { Nothing("トークはまだありません", "友だちを追加すると、ここに表示されます。") { nav.open(Screen.AddFriend) } }
                 }
             }
@@ -198,6 +216,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     val store = LocalStore.current
     val nav = LocalNav.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
+        OfflineNotice()
         RestartNotice()
         LeavingNotice()
         LedgerNotice()
@@ -211,8 +230,24 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
                     Text("新しい${arrival.name}がログインを待っています", style = MaterialTheme.typography.titleMedium)
                 }
                 Text("自分の端末なら、画面の QR コードを読み取って追加してください。覚えがなければ、何もしないでください。", style = MaterialTheme.typography.bodyMedium)
-                OutlinedButton({ nav.open(Screen.AddDevice) }) { Text("端末を追加") }
+                OutlinedButton({ nav.open(Screen.AddDevice()) }) { Text("端末を追加") }
             }
+        }
+    }
+}
+
+/** Short breaks pass by themselves. A longer one is for the person to look into. */
+@Composable private fun OfflineNotice() {
+    val store = LocalStore.current
+    var isLong by remember { mutableStateOf(false) }
+    LaunchedEffect(store.online, store.brokenAt) {
+        isLong = false
+        if (!store.online) { delay(store.brokenAt + 10_000 - now()); isLong = true }
+    }
+    if (isLong) Panel(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp)) {
+            Icon(Icons.Outlined.CloudOff, null)
+            Text("サーバーにつながりません。通信状況を確認してください。書いたメッセージは、つながってから送ります。", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -231,6 +266,22 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
 /** At the largest text sizes the words need the whole width. */
 @Composable private fun isLargeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
+/** Something that was said. A tap goes there. */
+@Composable private fun HitRow(hit: Hit, me: String) {
+    val store = LocalStore.current
+    val nav = LocalNav.current
+    val room = store.rooms.firstOrNull { it.id == hit.roomId } ?: return
+    val quiet = LocalColors.current.quiet
+    Column(Modifier.fillMaxWidth().clickable { store.jump = Store.Jump(hit.roomId, hit.seq); nav.open(Screen.Chat(hit.roomId)) }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(room.name(me), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(hit.createdAt.short, color = quiet, style = MaterialTheme.typography.bodyMedium)
+        }
+        val who = if (hit.senderId == me) "自分：" else if (room.kind == "group") "${store.user(hit.senderId).name}：" else ""
+        Text(who + hit.body, color = quiet, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable private fun RoomRow(room: Room, me: String) {
     val store = LocalStore.current
     val nav = LocalNav.current
@@ -242,7 +293,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     val draft = store.drafts[room.id] ?: ""
     val preview = when {
         draft.isNotEmpty() -> "下書き：$draft"
-        waiting != null -> (if (waiting.held) "未送信：" else "送信待ち：") + waiting.body
+        waiting != null -> (if (waiting.held) "未送信：" else "送信待ち：") + waiting.words
         stop is Store.Stop.Invited -> "招待が届いています"
         stop is Store.Stop.Another -> "この端末では、まだ使えません"
         else -> room.lastMessage?.let { store.text(it) } ?: "まだメッセージはありません"
@@ -277,7 +328,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     val anew = store.isAnew(user)
     fun accept() { lasting.launch { store.accept(user) } }
     PersonRow(user, if (anew) "前と同じ ID の、新しいアカウントです。電話などで、本人に確かめてから承認してください。" else null,
-        button = { Button({ if (anew) asking = true else accept() }, Modifier.heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(LocalColors.current.fill, Color.White)) { Text("承認") } }) { close ->
+        button = { Button({ if (anew) asking = true else accept() }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "${user.name}さんを承認" }, colors = ButtonDefaults.buttonColors(LocalColors.current.fill, Color.White)) { Text("承認") } }) { close ->
         DropdownMenuItem({ Text("申請を断る", color = MaterialTheme.colorScheme.error) }, { close(); lasting.launch { store.attempt { store.remove(user) } } })
     }
     if (asking) Confirm("${user.name}さん本人と話して確かめましたか？", "名前と ID は、別の人でも同じにできます。このアプリのメッセージではなく、電話や対面で確かめてください。", "確かめたので承認する", onNo = { asking = false }) { accept() }
@@ -291,7 +342,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
         OutlinedButton({
             store.directRoom(user.id)?.let { nav.open(Screen.Chat(it.id)) }
             lasting.launch { store.seen(user) }
-        }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "トークを開く" }) { Text("開く") }
+        }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "${user.name}さんとのトークを開く" }) { Text("開く") }
     }) { close ->
         DropdownMenuItem({ Text("このお知らせを消す") }, { close(); lasting.launch { store.seen(user) } })
         DropdownMenuItem({ Text("友だちから外す", color = MaterialTheme.colorScheme.error) }, { close(); lasting.launch { store.attempt { store.remove(user) } } })
@@ -312,7 +363,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
         Row(verticalAlignment = Alignment.CenterVertically) {
             button()
             Box {
-                IconButton({ open = true }) { Icon(Icons.Default.MoreVert, "その他") }
+                IconButton({ open = true }) { Icon(Icons.Default.MoreVert, "${user.name}さんのその他の操作") }
                 DropdownMenu(open, { open = false }) { menu { open = false } }
             }
         }

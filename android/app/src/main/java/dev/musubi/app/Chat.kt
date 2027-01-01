@@ -9,7 +9,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +66,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.Group
@@ -119,6 +135,30 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable fun ChatScreen(room: Room) = key(room.id) {
@@ -127,6 +167,7 @@ import kotlinx.coroutines.launch
     var dialog: ChatDialog? by remember { mutableStateOf(null) }
     val isWithBot = !room.isSecretary && room.members.any { it.isBot }
     Page(room.name(store.me?.id ?: ""), { nav.back() }, actions = {
+        if (canCall(room, store)) CallButtons(room)
         if (!room.isSecretary) IconButton({ nav.open(Screen.ChatInfo(room.id)) }) {
             if (room.kind == "group") Icon(Icons.Outlined.Group, "メンバー") else Icon(Icons.Outlined.Info, "トークの情報")
         }
@@ -177,6 +218,40 @@ sealed interface ChatDialog {
     var dialog: ChatDialog? by remember { mutableStateOf(null) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // The one that somebody asked to see.
+    var found: Long? by remember { mutableStateOf(null) }
+    // Where what I had not read begins. It stays while the chat is open.
+    val readBefore = remember { room.reads[me] ?: 0L }
+    var firstNew: Long? by remember { mutableStateOf(null) }
+    var hasLooked by remember { mutableStateOf(false) }
+
+    /** [part]: how far up the screen it should stand. */
+    suspend fun goTo(seq: Long, part: Float) {
+        // The rows and their places as they are after the next frame.
+        withFrameNanos {}
+        val row = store.messages[room.id].orEmpty().filter { room.kind == "group" || it.kind != "people" && it.kind != "added" }.asReversed().indexOfFirst { it.seq == seq }
+        if (row < 0) return
+        val below = store.photos.count { it.roomId == room.id } + store.outgoing.count { it.roomId == room.id } + (if (store.typing[room.id] != null) 1 else 0) + if (room.isSecretary && store.thinking != null) 1 else 0
+        list.scrollToItem(row + below, -(list.layoutInfo.viewportSize.height * part).toInt())
+    }
+    fun show(seq: Long) { scope.launch {
+        if (!store.reach(room.id, seq)) return@launch
+        goTo(seq, 0.5f)
+        found = seq
+        delay(1600)
+        if (found == seq) found = null
+    } }
+    val jump = store.jump?.takeIf { it.room == room.id }
+    LaunchedEffect(jump, all != null) { if (jump != null && all != null) { store.jump = null; hasLooked = true; show(jump.seq) } }
+    LaunchedEffect(all, store.isCaughtUp) {
+        if (hasLooked || all == null || jump != null) return@LaunchedEffect
+        val first = if (room.isSecretary) null else messages.firstOrNull { it.seq > readBefore && it.isSaid && it.senderId != me }?.seq
+        val isNew = first != null && firstNew == null
+        firstNew = first
+        // More may still come from while the app was closed.
+        if (store.isCaughtUp) hasLooked = true
+        if (isNew) goTo(first, 0.7f)
+    }
 
     // The list holds on to what is on screen. At the end, and for what I just sent, it goes to the newest.
     val (sent, last) = (photos.lastOrNull()?.id ?: outgoing.lastOrNull()?.id) to messages.lastOrNull()
@@ -198,7 +273,7 @@ sealed interface ChatDialog {
             items(photos.asReversed(), { "photo:${it.id}" }) { SendingPhotoBubble(it) }
             items(outgoing.asReversed(), { "out:${it.id}" }) { Pending(it) }
             itemsIndexed(newestFirst, { _, message -> "in:${message.seq}" }) { index, message ->
-                MessageRow(message, newestFirst.getOrNull(index + 1), room, read?.takeIf { it.first == message.seq }?.second, canPost, { dialog = it }, { opened = message }, extra)
+                MessageRow(message, newestFirst.getOrNull(index + 1), room, read?.takeIf { it.first == message.seq }?.second, message.seq == firstNew, message.seq == found, canPost, { dialog = it }, { opened = message }, ::show, extra)
             }
             if (room.id in store.hasEarlier) item("earlier") {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) { TextButton({ store.showEarlier(room.id) }) { Text("以前のメッセージを表示") } }
@@ -239,14 +314,20 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
 /** Something that happened, rather than something said. */
 @Composable private fun Event(text: String) = Quiet(text, Modifier.padding(vertical = 6.dp), TextAlign.Center)
 
-@Composable private fun MessageRow(message: Message, previous: Message?, room: Room, readers: Int?, canPost: Boolean, open: (ChatDialog) -> Unit, view: () -> Unit, extra: @Composable (Message) -> Unit) {
+@Composable private fun MessageRow(message: Message, previous: Message?, room: Room, readers: Int?, isFirstNew: Boolean, isFound: Boolean, canPost: Boolean, open: (ChatDialog) -> Unit, view: () -> Unit, show: (Long) -> Unit, extra: @Composable (Message) -> Unit) {
     val store = LocalStore.current
     val mine = message.senderId == store.me?.id && message.answer == null
     val pause = previous == null || message.createdAt - previous.createdAt > 30 * 60_000 || message.createdAt.date != previous.createdAt.date
     val newSpeaker = pause || previous.senderId != message.senderId || !previous.isSaid || message.answer != null || previous.answer != null || message.missing > 0
-    Column(Modifier.fillMaxWidth().padding(top = if (newSpeaker) 10.dp else 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+    val light by animateColorAsState(if (isFound) LocalColors.current.accent.copy(alpha = 0.3f) else Color.Transparent, tween(400))
+    Column(Modifier.fillMaxWidth().background(light, RoundedCornerShape(18.dp)).padding(top = if (newSpeaker) 10.dp else 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         if (pause) Text(buildAnnotatedString { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(message.createdAt.day) }; append(" ${message.createdAt.clock}") },
             Modifier.padding(vertical = 10.dp).semantics { heading() }, LocalColors.current.quiet, style = MaterialTheme.typography.bodySmall)
+        if (isFirstNew) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            HorizontalDivider(Modifier.weight(1f))
+            Text("ここから未読", color = LocalColors.current.accent, style = MaterialTheme.typography.labelMedium)
+            HorizontalDivider(Modifier.weight(1f))
+        }
         if (message.missing > 0) Event("この前に、届かなかったメッセージが${message.missing}件あります")
         if (message.isSaid) Column(Modifier.fillMaxWidth().padding(start = if (mine) 48.dp else 0.dp, end = if (mine) 0.dp else 48.dp), Arrangement.spacedBy(4.dp), if (mine) Alignment.End else Alignment.Start) {
             // Between two people the name goes without saying, unless it is somebody else.
@@ -254,8 +335,15 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
                 Quiet(store.user(message.senderId).name, Modifier.padding(start = 14.dp).clearAndSetSemantics {})
             if (message.card != null) CardView(message.card, room) { open(ChatDialog.Change(message.card)) }
             else if (message.answer != null) AnswerView(message, room)
-            else if (message.photo != null) PhotoBubble(message, message.photo, mine, view)
-            else Said(message, room, mine, canPost, open)
+            else if (message.call != null) CallBubble(message, message.call, room, mine)
+            else Answerable(canPost, mine, { store.reply(message) }) {
+                WithMenu(message, room, mine, canPost, open) { onMenu ->
+                    if (message.photo != null) PhotoBubble(message, message.photo, mine, onMenu, view)
+                    else if (message.sticker != null) StickerBubble(message, message.sticker, mine, onMenu)
+                    else Said(message, mine, onMenu, show)
+                }
+            }
+            if (message.reactions.isNotEmpty()) Reactions(message)
             // It failed, or the app was closed, or this was written on another device.
             if (room.isSecretary && store.thinking == null && store.online && store.isUnanswered(message))
                 OutlinedButton({ lasting.launch { store.answer(message.clientId) } }) { Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Text("返事をもらう", Modifier.padding(start = 8.dp)) }
@@ -265,55 +353,165 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
     }
 }
 
-@Composable private fun Bubble(text: AnnotatedString, mine: Boolean, modifier: Modifier = Modifier) {
-    val colors = LocalColors.current
-    Text(text, Modifier.widthIn(max = 480.dp).background(if (mine) colors.bubble else colors.received, RoundedCornerShape(18.dp)).then(modifier).padding(horizontal = 14.dp, vertical = 8.dp),
-        if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface)
+/** Pulled to the left, it is answered. The other way is how one goes back. */
+@Composable private fun Answerable(canPost: Boolean, mine: Boolean, answer: () -> Unit, content: @Composable () -> Unit) {
+    val touch = LocalHapticFeedback.current
+    val enough = with(LocalDensity.current) { 56.dp.toPx() }
+    var pulled by remember { mutableFloatStateOf(0f) }
+    val pull = rememberDraggableState { by ->
+        val before = pulled
+        pulled = (pulled + by).coerceIn(-enough * 1.25f, 0f)
+        if (before > -enough && pulled <= -enough) touch.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    // As wide as the chat, so that a short message is as easy to catch as a long one.
+    Box(Modifier.fillMaxWidth().draggable(pull, Orientation.Horizontal, canPost, onDragStopped = {
+        if (pulled <= -enough) answer()
+        animate(pulled, 0f) { now, _ -> pulled = now }
+    }), if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        if (pulled < 0) Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+            val part = (-pulled / enough).coerceIn(0f, 1f)
+            alpha = part; scaleX = 0.6f + 0.4f * part; scaleY = scaleX
+        }.size(36.dp).background(if (pulled <= -enough) LocalColors.current.fill else LocalColors.current.received, CircleShape), Alignment.Center) {
+            Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), if (pulled <= -enough) Color.White else LocalColors.current.quiet)
+        }
+        Box(Modifier.offset { IntOffset(pulled.roundToInt(), 0) }) { content() }
+    }
 }
 
-/** What somebody wrote. Everything else about it is behind a long press. */
-@Composable private fun Said(message: Message, room: Room, mine: Boolean, canPost: Boolean, open: (ChatDialog) -> Unit) {
-    val (store, nav) = LocalStore.current to LocalNav.current
-    val context = LocalContext.current
-    val touch = LocalHapticFeedback.current
+/** [quote] stands above the text, in the same bubble. */
+@Composable private fun Bubble(text: AnnotatedString, mine: Boolean, modifier: Modifier = Modifier, quote: (@Composable () -> Unit)? = null) {
     val colors = LocalColors.current
-    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.widthIn(max = 480.dp).clip(RoundedCornerShape(18.dp)).background(if (mine) colors.bubble else colors.received).then(modifier)
+        .then(if (quote != null) Modifier.width(IntrinsicSize.Max).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp) else Modifier.padding(horizontal = 14.dp, vertical = 8.dp)), Arrangement.spacedBy(6.dp)) {
+        quote?.invoke()
+        Text(text, if (quote != null) Modifier.padding(horizontal = 8.dp) else Modifier, color = if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** Who said what is answered, and the beginning of it, set apart from the answer. */
+@Composable private fun Quote(reply: Message.Reply, roomId: String, mine: Boolean, modifier: Modifier = Modifier) {
+    val colors = LocalColors.current
+    val text = if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface
+    val mark = if (mine) colors.bubbleText else colors.accent
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(12.dp)).background(if (mine) text.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)).then(modifier), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(mark))
+        QuoteWords(reply, LocalStore.current.called(reply.of), mark, text, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp))
+        QuotePicture(reply, roomId, Modifier.padding(end = 6.dp, top = 6.dp, bottom = 6.dp))
+    }
+}
+
+@Composable private fun QuoteWords(reply: Message.Reply, title: String, mark: Color, text: Color, modifier: Modifier) = Column(modifier) {
+    Text(title, color = mark, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(reply.words, color = text.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+/** The photo or sticker that is answered, if this device has it. The words beside it say what it is. */
+@Composable private fun QuotePicture(reply: Message.Reply, roomId: String, modifier: Modifier) {
+    val store = LocalStore.current
+    val shape = modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+    if (reply.kind == Sticker.KIND) Sticker.known(reply.body)?.let { Image(painterResource(it.picture), null, shape) }
+    if (reply.kind != "photo") return
+    val photo = store.messages[roomId]?.firstOrNull { it.clientId == reply.to && it.senderId == reply.of }?.photo ?: return
+    var image: ImageBitmap? by remember(photo.file) { mutableStateOf(null) }
+    LaunchedEffect(photo.file, store.online) {
+        if (image == null) try { image = Photos.image(photo, roomId, store.token, 200).asImageBitmap() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
+    image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) }
+}
+
+private fun Store.called(id: String) = if (id == me?.id) "自分" else user(id).name
+
+/** What somebody wrote. */
+@Composable private fun Said(message: Message, mine: Boolean, onMenu: () -> Unit, show: (Long) -> Unit) {
+    val store = LocalStore.current
+    val colors = LocalColors.current
     val link = if (mine) colors.bubbleLink else colors.accent
     val browser = LocalUriHandler.current
     val text = remember(message.body, link, mine) {
         // Not every device can call.
         linked(message.body, SpanStyle(link, textDecoration = if (mine) TextDecoration.Underline else TextDecoration.None)) { url -> maybe { browser.openUri(url) } }
     }
-    val sender = store.user(message.senderId)
+    val reply = message.reply
+    val about = reply?.let { "、${store.called(it.of)}の「${it.words}」への返信" } ?: ""
+    Bubble(text, mine, Modifier.semantics(mergeDescendants = true) {
+        contentDescription = "${if (mine) "自分" else store.user(message.senderId).name}$about、${message.body}"
+        stateDescription = message.createdAt.clock
+        onLongClick("メニューを開く") { onMenu(); true }
+    }, reply?.let { { Quote(it, message.roomId, mine, it.seq?.let { seq -> Modifier.clickable(onClickLabel = "元のメッセージを見る") { show(seq) } } ?: Modifier) } })
+}
+
+/** The ones on offer. Others show too, if a newer app sends them. */
+private val reactions = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+
+/** Everything that can be done about something that was said is behind a long press. */
+@Composable private fun WithMenu(message: Message, room: Room, mine: Boolean, canPost: Boolean, open: (ChatDialog) -> Unit, content: @Composable (() -> Unit) -> Unit) {
+    val (store, nav) = LocalStore.current to LocalNav.current
+    val context = LocalContext.current
+    val touch = LocalHapticFeedback.current
+    var menu by remember { mutableStateOf(false) }
+    var unsending by remember { mutableStateOf(false) }
     val show by rememberUpdatedState { touch.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
-    Box {
-        Bubble(text, mine, Modifier.semantics(mergeDescendants = true) {
-            contentDescription = "${if (mine) "自分" else sender.name}、${message.body}"
-            stateDescription = message.createdAt.clock
-            onLongClick("メニューを開く") { menu = true; true }
-        }.pointerInput(Unit) {
-            // Before the links get to see it, so that a long press on one opens the menu too.
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                try { withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial) } } catch (_: PointerEventTimeoutCancellationException) {
-                    show()
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        event.changes.forEach { it.consume() }
-                    } while (event.changes.any { it.pressed })
-                }
+    Box(Modifier.pointerInput(Unit) {
+        // Before the links get to see it, so that a long press on one opens the menu too.
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            try { withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial) } } catch (_: PointerEventTimeoutCancellationException) {
+                show()
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
             }
-        })
+        }
+    }) {
+        content { menu = true }
         DropdownMenu(menu, { menu = false }) {
-            Quiet(message.createdAt.clock + if (message.again) "・あとから届きました" else "", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            @Composable fun choice(text: String, icon: ImageVector, act: () -> Unit) = MenuChoice(text, icon) { menu = false; act() }
-            choice("コピー", Icons.Outlined.ContentCopy) { copyMessage(context, message.body) }
+            @Composable fun choice(text: String, icon: ImageVector, color: Color = Color.Unspecified, act: () -> Unit) = MenuChoice(text, icon, color) { menu = false; act() }
             if (canPost) {
+                val given = message.reactions.firstOrNull { store.me?.id in it.who }?.emoji
+                Row(Modifier.padding(horizontal = 4.dp)) {
+                    for (emoji in reactions) Box(Modifier.size(48.dp).clip(CircleShape).background(if (emoji == given) LocalColors.current.accent.copy(alpha = 0.2f) else Color.Transparent)
+                        .selectable(emoji == given, role = Role.Button) { menu = false; lasting.launch { store.react(if (emoji == given) null else emoji, message) } }, Alignment.Center) {
+                        // As large at every text size: there is no more room.
+                        Text(emoji, fontSize = with(LocalDensity.current) { 26.dp.toSp() })
+                    }
+                }
+                HorizontalDivider()
+            }
+            Quiet(message.createdAt.clock + if (message.again) "・あとから届きました" else "", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            if (canPost) choice("返信", Icons.AutoMirrored.Outlined.Reply) { store.reply(message) }
+            if (message.isText) choice("コピー", Icons.Outlined.ContentCopy) { copyMessage(context, message.body) }
+            if (canPost && message.isText) {
                 choice("投票にする", Icons.Outlined.Poll) { open(ChatDialog.NewPoll(message.body)) }
                 choice("予定にする", Icons.Outlined.CalendarMonth) { open(ChatDialog.NewPlan(message.body)) }
             }
+            if (canPost && mine && message.canBeUnsent) choice("送信を取り消す", Icons.AutoMirrored.Outlined.Undo, MaterialTheme.colorScheme.error) { unsending = true }
             // Where it is chosen what is shown to whom.
-            if (!mine && !room.isSecretary && !sender.isBot) choice("通報", Icons.Outlined.Flag) { nav.open(Screen.ChatInfo(room.id)) }
+            if (!mine && !room.isSecretary && !store.user(message.senderId).isBot) choice("通報", Icons.Outlined.Flag) { nav.open(Screen.ChatInfo(room.id)) }
+        }
+    }
+    if (unsending) AlertDialog({ unsending = false }, { TextButton({ unsending = false; lasting.launch { store.unsend(message) } }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("取り消す") } },
+        dismissButton = { TextButton({ unsending = false }) { Text("やめる") } },
+        title = { Text("送信を取り消しますか？") }, text = { Text("相手の画面からも消え、取り消したことが表示されます。もう読まれたり、コピーされたりしているかもしれません。") })
+}
+
+/** Below what they are about. A tap tells who they are from. */
+@Composable private fun Reactions(message: Message) {
+    val store = LocalStore.current
+    val me = store.me?.id
+    var who by remember { mutableStateOf(false) }
+    fun names(of: Message.Reaction) = of.who.joinToString("、") { if (it == me) "自分" else store.user(it).name }
+    Box {
+        FlowRow(Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = "だれのリアクションか見る") { who = true }
+            .clearAndSetSemantics { contentDescription = "リアクション、" + message.reactions.joinToString("、") { "${it.emoji} ${names(it)}" }; onClick("だれのリアクションか見る") { who = true; true } }
+            .padding(vertical = 2.dp), Arrangement.spacedBy(4.dp), Arrangement.spacedBy(4.dp)) {
+            for (it in message.reactions) Row(Modifier.background(if (me in it.who) LocalColors.current.accent.copy(alpha = 0.2f) else LocalColors.current.received, CircleShape).padding(horizontal = 10.dp, vertical = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Text(it.emoji, style = MaterialTheme.typography.bodyMedium)
+                if (it.who.size > 1) Text("${it.who.size}", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        DropdownMenu(who, { who = false }) {
+            for (it in message.reactions) Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp).widthIn(max = 260.dp), Arrangement.spacedBy(12.dp)) { Text(it.emoji); Text(names(it)) }
         }
     }
 }
@@ -378,7 +576,13 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     val store = LocalStore.current
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(start = 48.dp, top = 2.dp), Arrangement.spacedBy(4.dp), Alignment.End) {
-        Box(Modifier.alpha(0.6f)) { Bubble(AnnotatedString(item.body), true) }
+        val sticker = item.sticker
+        Box(Modifier.alpha(0.6f)) { if (sticker != null) StickerImage(sticker) else {
+            val about = item.reply
+            // From what is on screen: it will be looked up again once it is out.
+            val quoted = about?.let { r -> store.messages[item.roomId]?.firstOrNull { it.clientId == r.to && it.senderId == r.of }?.quoted() ?: Message.Reply(r.to, r.of, null, "unknown", "") }
+            Bubble(AnnotatedString(item.words), true, quote = quoted?.let { { Quote(it, item.roomId, true) } })
+        } }
         val error = MaterialTheme.colorScheme.error
         if (item.held) Box {
             TextButton({ menu = true }, colors = ButtonDefaults.textButtonColors(contentColor = error)) { Icon(Icons.Default.Error, null, Modifier.size(18.dp)); Text("未送信", Modifier.padding(start = 6.dp)) }
@@ -400,6 +604,8 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     val tellsTyping = !room.isSecretary && room.members.none { it.isBot }
     var menu by remember { mutableStateOf(false) }
+    var stickers by remember { mutableStateOf(false) }
+    if (stickers) StickerPicker({ stickers = false }) { store.send(it, room.id) }
     val context = LocalContext.current.applicationContext
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { chosen ->
         // One by one: several large photos at once would take too much memory.
@@ -408,6 +614,10 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
             if (failed > 0) store.error = "${failed}枚の写真を読み込めませんでした。"
         }
     }
+    val focus = remember { FocusRequester() }
+    val replying = store.replying[room.id]
+    val before = remember { arrayOf(replying?.id) }
+    LaunchedEffect(replying?.id) { if (replying != null && replying.id != before[0]) focus.requestFocus(); before[0] = replying?.id }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.Bottom) {
         if (open != null) Box(Modifier.padding(bottom = 4.dp)) {
             IconButton({ menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.Add, "追加") }
@@ -422,20 +632,39 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
                 choice("会話の要約", Icons.AutoMirrored.Outlined.Notes, ChatDialog.Assist(Store.Assist.Summary))
             }
         }
-        TextField(if (field.text == text) field else TextFieldValue(text, TextRange(text.length)), {
-            // What is kept now: two changes may come before the first is on screen.
-            val isNew = it.text != store.drafts[room.id].orEmpty()
-            field = it
-            if (isNew) store.draft(it.text, room.id)
-            if (isNew && it.text.isNotBlank() && tellsTyping) store.sayTyping(room.id)
-        }, Modifier.weight(1f), placeholder = { Text(placeholder) }, maxLines = 6, shape = RoundedCornerShape(28.dp),
-            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
-            colors = TextFieldDefaults.colors(focusedContainerColor = colors.received, unfocusedContainerColor = colors.received,
-                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+        // One shape: what is answered belongs to what is being written.
+        Column(Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).background(colors.received)) {
+            if (replying != null) Answering(replying)
+            TextField(if (field.text == text) field else TextFieldValue(text, TextRange(text.length)), {
+                // What is kept now: two changes may come before the first is on screen.
+                val isNew = it.text != store.drafts[room.id].orEmpty()
+                field = it
+                if (isNew) store.draft(it.text, room.id)
+                if (isNew && it.text.isNotBlank() && tellsTyping) store.sayTyping(room.id)
+            }, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text(placeholder) }, maxLines = 6,
+                trailingIcon = if (open == null) null else ({ IconButton({ stickers = true }) { Icon(Icons.Outlined.EmojiEmotions, "スタンプ") } }), shape = RectangleShape,
+                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+        }
         // What is there now: a second tap may come before the field is seen to be empty.
-        FilledIconButton({ store.drafts[room.id].orEmpty().trim().let { if (it.isNotEmpty()) store.send(it, room.id) } }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = text.isNotBlank(),
+        FilledIconButton({ store.drafts[room.id].orEmpty().trim().let { if (it.isNotEmpty()) store.say(it, room.id) } }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = text.isNotBlank(),
             colors = IconButtonDefaults.filledIconButtonColors(colors.fill, Color.White)) { Icon(Icons.AutoMirrored.Filled.Send, "送信") }
     }
+}
+
+/** What the text will answer. A tap goes there. */
+@Composable private fun Answering(message: Message) {
+    val store = LocalStore.current
+    val colors = LocalColors.current
+    val reply = message.quoted()
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "元のメッセージを見る") { store.jump = Store.Jump(message.roomId, message.seq) }.padding(start = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), colors.accent)
+        QuoteWords(reply, if (reply.of == store.me?.id) "自分に返信" else "${store.user(reply.of).name}さんに返信", colors.accent, MaterialTheme.colorScheme.onSurface, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp))
+        QuotePicture(reply, message.roomId, Modifier)
+        IconButton({ store.stopReplying(message.roomId) }) { Icon(Icons.Default.Close, "返信をやめる", tint = colors.quiet) }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
 }
 
 /** Says why a page has nothing to show. */
