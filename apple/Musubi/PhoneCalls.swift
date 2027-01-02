@@ -75,7 +75,8 @@ final class PhoneCalls: NSObject {
         let note = sealed.flatMap { Note.open(["m": $0]) }
         guard let note, note.kind == .call, let call = note.call, let id = Self.id(call) else { return pretend(UUID(), nil, done) }
         if ring?.call == call {
-            (ring?.sealed, ring?.n) = (sealed, note.n)
+            ring?.sealed = sealed
+            ring?.n = note.n
             // Known already. The system says so, and that is enough for Apple.
             return provider.reportNewIncomingCall(with: id, update: update(note.room, video: false)) { @Sendable _ in done() }
         }
@@ -178,12 +179,13 @@ final class PhoneCalls: NSObject {
         let shown = ring?.call == call.call ? ring : nil
         if let shown {
             shown.answer?.fail()
-            end(shown, switch how {
+            let reason: CXCallEndedReason = switch how {
             case .missed, .cancelled, .busy: .unanswered
             case .elsewhere: .answeredElsewhere
             case .failed, .lost: .failed
             default: .remoteEnded
-            })
+            }
+            end(shown, reason)
         }
         guard let ring = shown ?? quiet.removeValue(forKey: call.call) else { return }
         if how == .missed || how == .cancelled { tell(ring, CallLine(video: call.video, how: .missed, secs: 0)) }
