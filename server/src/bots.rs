@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{State, db, accounts::{Me, Session, conflict, denied, issue_token, only_people, read_list, still_active}, api::{Api, bad, check_name, connect, insert_user, introduce, missing}, now_ms, store::User};
+use crate::{State, db, accounts::{Me, Session, conflict, denied, issue_token, only_people, read_list, still_active}, api::{Api, bad, check_name, connect, insert_user, introduce, missing}, now_ms, store::User, switches::Part};
 
 const MOST_BOTS: i64 = 50;
 
@@ -22,6 +22,7 @@ pub struct NewBot {
 /// Lets in the bot whose code this person has read. Safe to repeat.
 pub async fn create(Ctx(state): Ctx<State>, Me(me, device): Me, Json(input): Json<NewBot>) -> Api<Value> {
     only_people(&me)?;
+    state.switches.check(Part::Bots).await?;
     let name = check_name(&input.name)?.to_owned();
     let failed = || bad("このボットを確かめられませんでした");
     let account = serde_json::from_str::<keys::DeviceList>(&input.list).map(|l| l.account).unwrap_or_default();

@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::{
     accounts::Me,
     api::{bad, forbidden, ApiError},
-    clock, db, gateway::Gateway, now_ms, State,
+    clock, db, gateway::Gateway, now_ms, switches::Part, State,
 };
 
 /// Unless `SECRETARY_MODEL` says otherwise. It has to be one that can be made to use a tool: not every Claude can.
@@ -308,6 +308,7 @@ pub async fn assist(Ctx(state): Ctx<State>, Me(me, device): Me, Json(Asked { off
     check(&ask)?;
     let zone = ahead(offset.unwrap_or(9 * 60));
     let ai = state.ai.as_ref().ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE, "AI がまだ接続されていません"))?;
+    state.switches.check(Part::Secretary).await?;
     count(&state, &me.id, ai.all_per_day).await?;
     let (system, mut messages, shape) = prepare(&ask, zone);
     messages.insert(0, json!({ "role": "system", "content": system }));

@@ -126,6 +126,23 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 
 止める合図（SIGTERM）を受けると、接続を閉じ、残りを片づけて10秒以内に終わります。端末は自分でつなぎ直します。
 
+## 機能を一時的に止める
+
+費用や迷惑行為が急に増えたときに、新しい版を出さずに止められます。TACHYON の feature flag を見ていて（`server/src/switches.rs`）、オンにすると止まり、オフに戻すと動きます。1分ほどで効きます。
+
+| flag | 止まるもの |
+| --- | --- |
+| `feature.neutrino.stop-signup` | 新しい登録。今いる人のログインは続けられる |
+| `feature.neutrino.stop-bots` | ボットの追加 |
+| `feature.neutrino.stop-photos` | 写真の送信。届いている写真は見られる |
+| `feature.neutrino.stop-stickers` | AI スタンプの新しい注文。頼んだものは受け取れる |
+| `feature.neutrino.stop-secretary` | AI の秘書と、トークの中の AI |
+| `feature.neutrino.stop-relay` | 通話の中継。直接つながる通話は続けられる |
+
+- メッセージは止められません。
+- flag がないとき、TACHYON が答えないときは、止まりません。止めた後に答えなくなったときは、サーバーが起動し直すまで、止めたままです。
+- `TACHYON_API_KEY` と `TACHYON_TENANT_ID` がそろうと働きます。送るのは flag の名前だけです。
+
 ## Field に送る数字
 
 登録の数や使われ方は、TACHYON Field のダッシュボードで見ます。サーバーは1時間ごとと、日本時間の日付が変わる直前に数え、変わった分だけを送ります（`server/src/figures.rs`）。

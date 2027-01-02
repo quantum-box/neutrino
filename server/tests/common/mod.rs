@@ -55,6 +55,10 @@ impl Server {
     pub async fn company(company: Company) -> Self {
         Self::all(None, None, Way::Memory(Mutex::default()), |state| state.with_company(company)).await
     }
+    /// With whatever else `dress` gives it.
+    pub async fn dressed(ai: Option<Secretary>, dress: impl FnOnce(State) -> State) -> Self {
+        Self::all(ai, None, Way::Memory(Mutex::default()), dress).await
+    }
     pub async fn ringing(ai: Option<Secretary>, signer: Option<Signer>, way: Way) -> Self {
         Self::all(ai, signer, way, |state| state).await
     }
