@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use std::{collections::HashMap, future::IntoFuture, sync::Mutex};
 
-use chat_server::{app, Files, Member, Push, Signer, Sms, State, Way};
+use chat_server::{app, Files, Member, Push, Secretary, Signer, Sms, State, Way};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -37,20 +37,20 @@ pub fn plus(mut a: Value, b: Value) -> Value {
 }
 
 impl Server {
-    pub async fn start(ai: Option<anthropic::Client>) -> Self {
+    pub async fn start(ai: Option<Secretary>) -> Self {
         Self::with(ai, None).await
     }
-    pub async fn with(ai: Option<anthropic::Client>, signer: Option<Signer>) -> Self {
+    pub async fn with(ai: Option<Secretary>, signer: Option<Signer>) -> Self {
         Self::ringing(ai, signer, Way::Memory(Mutex::default())).await
     }
     /// Where people sign in as members of Tachyon, or nowhere.
     pub async fn member(member: Option<Member>) -> Self {
         Self::all(None, None, Way::Memory(Mutex::default()), member).await
     }
-    pub async fn ringing(ai: Option<anthropic::Client>, signer: Option<Signer>, way: Way) -> Self {
+    pub async fn ringing(ai: Option<Secretary>, signer: Option<Signer>, way: Way) -> Self {
         Self::all(ai, signer, way, None).await
     }
-    async fn all(ai: Option<anthropic::Client>, signer: Option<Signer>, way: Way, member: Option<Member>) -> Self {
+    async fn all(ai: Option<Secretary>, signer: Option<Signer>, way: Way, member: Option<Member>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut push = Push::new(way);
         push.wait = std::time::Duration::from_millis(400);

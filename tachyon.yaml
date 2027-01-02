@@ -64,6 +64,13 @@ spec:
         - name: MEMBER_CLIENT_SECRET
           valueFrom:
             secret: neutrino/MEMBER_CLIENT_SECRET
+        # The secretary: Tachyon's gateway, which puts the cost on this tenant. This key can only ask for text.
+        - name: TACHYON_TENANT_ID
+          valueFrom:
+            secret: neutrino/TACHYON_TENANT_ID
+        - name: TACHYON_CHAT_KEY
+          valueFrom:
+            secret: neutrino/TACHYON_CHAT_KEY
       readinessProof:
         path: /health
         expectedBody: ok

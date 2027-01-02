@@ -1,5 +1,5 @@
 use axum::{extract::{ConnectInfo, Request}, http::StatusCode, middleware::{from_fn, Next}, response::{IntoResponse, Response}};
-use chat_server::{app, google, operators, spawn_timer, Apns, Fcm, Files, Push, Signer, Sms, State, TrialPhone, Way};
+use chat_server::{app, google, operators, spawn_timer, Apns, Fcm, Files, Push, Secretary, Signer, Sms, State, TrialPhone, Way};
 use std::net::{IpAddr, SocketAddr};
 
 /// `chat-server operator add NAME`, `remove NAME` or `list`. Also while the server runs.
@@ -35,20 +35,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("operator") {
         return operator(&db).await;
     }
-    let ai = match anthropic::Client::from_env() {
-        Ok(client) => Some(client),
-        Err(error) => {
-            tracing::warn!(%error, "AI is off: no Claude credentials");
-            None
-        }
-    };
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let ai = Secretary::new(set);
+    if ai.is_none() {
+        tracing::warn!("the secretary is off: set TACHYON_CHAT_KEY and TACHYON_TENANT_ID");
+    }
     // Off unless asked for, so that codes never end up in a real server's log by accident.
     let sms = match std::env::var("SMS").as_deref() {
         Ok("log") if addr.starts_with("127.0.0.1:") => Sms::Log,
         Ok("log") => return Err("SMS=log prints sign-in codes, so it only works on 127.0.0.1".into()),
         _ => Sms::Off,
     };
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let signers = Signer::all(set);
     // The text of the key itself, or where it is.
     let key = |name: &str| match (set(name), set(&format!("{name}_FILE"))) {

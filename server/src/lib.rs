@@ -10,6 +10,7 @@ mod hub;
 mod history;
 mod envelopes;
 mod files;
+mod gateway;
 pub mod google;
 mod invites;
 mod ledger;
@@ -30,6 +31,7 @@ use db::{Conn, Db};
 
 pub use accounts::{phone, Sms, TrialPhone, DELETE_WAIT, RESTART_WAIT};
 pub use api::app;
+pub use assist::Secretary;
 pub use calls::Calls;
 pub use signer::{Signer, Who};
 pub use files::Files;
@@ -41,7 +43,7 @@ pub struct Inner {
     pub db: Db,
     pub hub: hub::Hub,
     pub tasks: tasks::Tasks,
-    pub ai: Option<anthropic::Client>,
+    pub ai: Option<Secretary>,
     pub sms: Sms,
     /// A ceiling on what strangers can make us spend on text messages.
     pub sms_per_hour: i64,
@@ -79,11 +81,11 @@ impl std::ops::Deref for State {
 impl State {
     /// `path`: of the file with the data, made if it is not there.
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn open(path: &str, ai: Option<anthropic::Client>, sms: Sms, signers: Vec<Signer>, push: Push) -> db::Result<Self> {
+    pub async fn open(path: &str, ai: Option<Secretary>, sms: Sms, signers: Vec<Signer>, push: Push) -> db::Result<Self> {
         Self::on(Conn::open(path)?, ai, sms, signers, push).await
     }
 
-    async fn on(mut conn: Conn, ai: Option<anthropic::Client>, sms: Sms, signers: Vec<Signer>, push: Push) -> db::Result<Self> {
+    async fn on(mut conn: Conn, ai: Option<Secretary>, sms: Sms, signers: Vec<Signer>, push: Push) -> db::Result<Self> {
         conn.run(include_str!("schema.sql"))?;
         let db = Db::new(conn);
         widen_logins(&db).await?;

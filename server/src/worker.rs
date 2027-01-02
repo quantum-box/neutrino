@@ -169,7 +169,7 @@ impl Server {
 
     async fn open(&self) -> Result<State> {
         let wrong = |error: Box<dyn std::error::Error>| worker::Error::from(error.to_string());
-        let ai = crate::clock::setting("ANTHROPIC_API_KEY").map(anthropic::Client::new).transpose().map_err(|e| wrong(e.into()))?;
+        let ai = crate::Secretary::new(crate::clock::setting);
         // `fetch` makes sure that this never answers anybody but this very computer.
         let sms = if crate::clock::setting("SMS").as_deref() == Some("log") { Sms::Log } else { Sms::Off };
         let signers = Signer::all(crate::clock::setting);
