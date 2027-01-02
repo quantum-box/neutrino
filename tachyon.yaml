@@ -71,6 +71,10 @@ spec:
         - name: MEMBER_CLIENT_SECRET
           valueFrom:
             secret: neutrino/MEMBER_CLIENT_SECRET
+        # Who answers as the secretary: the same gateway and tenant as above. This key can only ask for text.
+        - name: TACHYON_CHAT_KEY
+          valueFrom:
+            secret: neutrino/TACHYON_CHAT_KEY
         # Where reports are answered: an address of its own, and the company's sign-in. Applying this file
         # registers the client and keeps its secret. Who may come in is nobody else's business.
         - name: DESK_URL

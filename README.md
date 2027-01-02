@@ -40,10 +40,11 @@ iPhone の通知と着信は Apple の APNs を通ります。登録と鍵の入
 `vault`、`bot`、`e2ee` の `real` は本物のサーバーを相手にするので、先に `server` で `cargo build` をします。
 同じテストを Workers 版に向けるには、[Cloudflare で動かす](#cloudflare-で動かす)の用意と `worker-build --release` をしてから、`CHAT_SERVER` に `server/worker-tests/chat-server.mjs` の絶対パスを付けます。
 
-AI を使うには、サーバーを起動する前に認証します。
+秘書を使うには、サーバーに `TACHYON_CHAT_KEY` と `TACHYON_TENANT_ID` を渡します（[下の表](#コンテナで動かす)）。
+モデルや指示の文を変えるときは、本物の AI で答えを確かめます。少し費用がかかるので、ふだんのテストには入りません。
 
 ```bash
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+cd server && cargo test --test secretary_live -- --ignored --nocapture
 ```
 
 ## Cloudflare で動かす
@@ -84,7 +85,7 @@ TEAM=<チーム ID> ./run-on-iphone.sh <iPhone の UDID> https://neutrino.txclou
 まだできないこと:
 
 - 運営画面は、会社のログインを設定したときだけ、別のアドレスで開きます（[通報に対応する](#通報に対応する)）。鍵を作る `operator` の命令は、Workers では使えません
-- Apple と Google への通知、AI の返事は、Workers からは試していません。
+- Apple と Google への通知は、Workers からは試していません。
 
 ## コンテナで動かす
 
@@ -103,7 +104,9 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `PORT` | 待ち受ける番号。コンテナでは 8080。`BIND` があればそちらを使う |
 | `FILES_DIR` | 暗号化した写真を置くフォルダー。コンテナでは `/data/files`。何も付けないと写真は使えない |
 | `PUBLIC_URL` | 招待リンクに使うアドレス |
-| `ANTHROPIC_API_KEY` | 秘書の AI の鍵 |
+| `TACHYON_CHAT_KEY`、`TACHYON_TENANT_ID` | 秘書の AI を、Tachyon の model gateway から呼ぶための鍵と、費用をつけるテナントの ID。鍵に要る権限は `llms:CompletionChat` と `auth:GetOperatorById`。1回ごとに料金がかかる。どちらかがないと、秘書は「AI がまだ接続されていません」と答える |
+| `SECRETARY_MODEL` | 秘書のモデル。何も付けないと `anthropic/claude-haiku-5-5`。ツールの使用を強制できるモデルだけ（Claude Opus 5.6 や Sonnet 5.6 は不可） |
+| `SECRETARY_PER_DAY` | 1日に答える回数の、全員の合計。何も付けないと2000。1人の上限は1分10回、1日200回 |
 | `TACHYON_API_KEY`、`TACHYON_TENANT_ID` | スタンプの絵を描く AI を、Tachyon の model gateway から呼ぶための鍵と、費用をつけるテナントの ID。1枚ごとに料金がかかる。どちらかがないと、アプリに「このサーバーでは、まだ使えません」と出る |
 | `STICKERS_MODEL` | 絵を描くモデル。何も付けないと `gpt-image-2.5-flare`。透明な背景と、もとの絵を渡す編集ができるものだけ |
 | `STICKERS_PER_DAY` | 1日に描ける枚数の、全員の合計。何も付けないと300。1人の上限は20枚 |
@@ -152,7 +155,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 
 - 人同士の会話が中心。ボットは、追加した本人と1対1だけ。
 - AI が会話を読むのは、本人がトークを選んだときと、トークの中の AI ボタンを押したときだけ。直近50件までを渡し、渡したことはそのトークの全員に出る。
-- 秘書とのやりとりも、本人の端末だけが読める部屋に暗号化して残す。AI に渡した分は、その間サーバーと Anthropic が読める。サーバーは保存しない。
+- 秘書とのやりとりも、本人の端末だけが読める部屋に暗号化して残す。AI に渡した分は、その間サーバー、Tachyon の model gateway、Anthropic が読める。サーバーと gateway は内容を保存しない。
 - 秘書はほかの人へ送信できない。下書きは相手とのトークの入力欄に入り、本人が送信を押すまで届かない。
 - 1対1のメッセージは、お互いに友だちのときだけ送れる。
 - 写真は端末で縮めて（長い辺が2048ピクセルまで）、撮影場所などの情報を落とし、1枚ごとの鍵で暗号化して送る。サーバーも AI も中身を見られない。秘書とボットには送れない。

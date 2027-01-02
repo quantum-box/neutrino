@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::{
     accounts::{still_active, Me},
     api::{bad, forbidden, missing, Api, ApiError},
-    clock, db, files, now_ms, push, State,
+    clock, db, files, gateway::{Gateway, Trouble}, now_ms, push, State,
 };
 
 /// Unless `STICKERS_MODEL` says otherwise.
@@ -47,11 +47,7 @@ pub struct Painter {
 }
 
 struct Way {
-    http: reqwest::Client,
-    host: String,
-    key: String,
-    /// Whose money it is.
-    tenant: String,
+    gateway: Gateway,
     model: String,
 }
 
@@ -65,13 +61,7 @@ enum Failure {
 impl Painter {
     /// `set`: the settings by name.
     pub fn new(set: impl Fn(&str) -> Option<String>) -> Self {
-        let way = set("TACHYON_API_KEY").zip(set("TACHYON_TENANT_ID")).map(|(key, tenant)| Way {
-            http: reqwest::Client::new(),
-            host: set("TACHYON_HOST").unwrap_or_else(|| "https://api.n1.tachy.one".into()).trim_end_matches('/').into(),
-            key,
-            tenant,
-            model: set("STICKERS_MODEL").unwrap_or_else(|| MODEL.into()),
-        });
+        let way = Gateway::new(&set, "TACHYON_API_KEY").map(|gateway| Way { gateway, model: set("STICKERS_MODEL").unwrap_or_else(|| MODEL.into()) });
         Self { way, all_per_day: set("STICKERS_PER_DAY").and_then(|n| n.parse().ok()).unwrap_or(ALL_PER_DAY), hands: tokio::sync::Semaphore::new(AT_ONCE), taken: Mutex::default() }
     }
 }
@@ -125,16 +115,11 @@ impl Way {
         if let Some(picture) = from {
             look["reference_images"] = json!([BASE64_STANDARD.encode(picture)]);
         }
-        let ask = self.http.post(format!("{}/v1/ai/images/generations", self.host)).bearer_auth(&self.key).header("x-operator-id", &self.tenant).json(&look);
-        let answer = ask.send().await.map_err(|_| broken("cannot be reached"))?;
-        let status = answer.status().as_u16();
-        let said = answer.text().await.map_err(|_| Failure::Broken(format!("cut off, {status}")))?;
-        if status != 200 {
+        let said = self.gateway.post("/v1/ai/images/generations", &look).await.map_err(|trouble| match &trouble {
             // The gateway passes on only what OpenAI says, not its code for it.
-            let refused = ["safety system", "moderation_blocked", "content_policy_violation"].iter().any(|sign| said.contains(sign));
-            return Err(if refused { Failure::Refused } else { Failure::Broken(format!("{status}")) });
-        }
-        let said: Value = serde_json::from_str(&said).map_err(|_| broken("no JSON"))?;
+            Trouble::Said(_, said) if ["safety system", "moderation_blocked", "content_policy_violation"].iter().any(|sign| said.contains(sign)) => Failure::Refused,
+            _ => Failure::Broken(trouble.to_string()),
+        })?;
         let png = said["data"][0]["b64_json"].as_str().and_then(|b| BASE64_STANDARD.decode(b).ok()).filter(|p| p.starts_with(PNG) && p.len() <= MOST_PICTURE).ok_or_else(|| broken("no picture"))?;
         // What it costs decides what people pay. Not a word on who or what.
         tracing::info!(nanodollars = said["cost_nanodollars"].as_i64(), "a sticker");

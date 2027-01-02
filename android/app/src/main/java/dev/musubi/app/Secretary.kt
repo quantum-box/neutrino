@@ -122,7 +122,7 @@ import kotlinx.coroutines.launch
     Given(Icons.Outlined.Forum, "あなたが選んだときだけ、そのトークの直近${Store.SHOWN_AT_MOST}件まで")
     Given(Icons.Outlined.Person, "あなたの名前と、渡したトークで話した人の名前")
     HorizontalDivider()
-    Text("渡した内容は、このアプリのサーバーを通って、AI を提供する米国の Anthropic 社に届きます。サーバーには残しません。Anthropic 社には原則30日、規約違反の疑いがあると判定された場合は最長2年残ります。")
+    Text("渡した内容は、このアプリのサーバーと、運営会社の AI 中継サービス（Tachyon）を通って、AI を提供する米国の Anthropic 社に届きます。サーバーと中継サービスには残しません。Anthropic 社には原則30日、規約違反の疑いがあると判定された場合は最長2年残ります。")
     Text("トークの会話を渡すと、そのトークの全員に「AI に渡しました」と表示されます。")
     Text("秘書がほかの人にメッセージを送ることはありません。")
     MainButton("同意して使う", onClick = agree)
