@@ -86,11 +86,11 @@ struct ChatView: View {
                 ForEach(store.photos.filter { $0.roomId == room.id }) { SendingPhotoBubble(item: $0) }
                 if let who = store.typing[room.id]?.user {
                     Text("\(store.user(who).name)さんが入力中…")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(theme.quiet)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
                 }
                 if room.isSecretary, store.thinking != nil {
-                    Text("考えています…").font(.footnote).foregroundStyle(.secondary)
+                    Text("考えています…").font(.footnote).foregroundStyle(theme.quiet)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
                 }
             }
@@ -281,7 +281,7 @@ struct ChatView: View {
         return VStack(spacing: 4) {
             if pause {
                 Text("\(Text(message.date.day).bold()) \(message.date.clock)")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 10)
+                    .font(.footnote).foregroundStyle(theme.quiet).padding(.vertical, 10)
             }
             if message.seq == firstNew {
                 HStack(spacing: 12) {
@@ -313,7 +313,7 @@ struct ChatView: View {
 
     /// Something that happened, rather than something said.
     private func event(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.vertical, 6)
+        Text(text).font(.footnote).foregroundStyle(theme.quiet).multilineTextAlignment(.center).padding(.vertical, 6)
     }
 
     private func said(_ message: Message, mine: Bool, newSpeaker: Bool, showsRead: Bool) -> some View {
@@ -335,7 +335,7 @@ struct ChatView: View {
             }
             if showsRead {
                 Text(room.kind == "group" ? "既読 \(readers(of: message))" : "既読")
-                    .font(.caption).foregroundStyle(.secondary).padding(.trailing, 4)
+                    .font(.caption).foregroundStyle(theme.quiet).padding(.trailing, 4)
             }
         }
     }
@@ -437,9 +437,9 @@ struct ChatView: View {
                 }
                 .buttonStyle(.plain).fixedSize()
             } else if !store.online {
-                Text(item.isOld ? "時間がたったので、自動では送りません" : "つながったら送ります").font(.footnote).foregroundStyle(.secondary)
+                Text(item.isOld ? "時間がたったので、自動では送りません" : "つながったら送ります").font(.footnote).foregroundStyle(theme.quiet)
             } else if let why = store.waitingFor[room.id] {
-                Text(why).font(.footnote).foregroundStyle(.secondary)
+                Text(why).font(.footnote).foregroundStyle(theme.quiet)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
