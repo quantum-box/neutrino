@@ -9,7 +9,7 @@ use tower_service::Service;
 use tracing_subscriber::fmt::MakeWriter;
 use worker::{wasm_bindgen, console_log, durable_object, event, Context, DurableObject, Env, HttpRequest, Request, Response, Result};
 
-use crate::{app, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
+use crate::{app, db::Conn, figures, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
@@ -241,7 +241,7 @@ impl DurableObject for Server {
 
     async fn alarm(&self) -> Result<Response> {
         // First the next one, so that no mistake here can end them.
-        self.object.storage().set_alarm(LOOK).await?;
+        self.object.storage().set_alarm(figures::until_last_look(crate::now_ms()).map_or(LOOK, |rest| rest.min(LOOK))).await?;
         let state = self.state().await?;
         crate::look(state).await;
         painter::tidy(state).await;

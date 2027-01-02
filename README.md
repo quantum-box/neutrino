@@ -110,6 +110,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `ANDROID_PACKAGE`、`ANDROID_CERTS` | Android のアプリの ID と、署名の鍵の SHA-256（複数ならコンマで区切る）。両方あると、Android でも同じようにアプリが開く。確かめ方は [docs/android-push.md](docs/android-push.md#6-リンクでアプリを開く) |
 | `GOOGLE_CLIENT_ID` | Google でのログインに使う、ウェブ用クライアントの ID。作り方は [docs/android-push.md](docs/android-push.md) |
 | `MEMBER_ISSUER`、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` | TACHYON の会員ログイン。3つそろうまでオフ。[使い方](#tachyon-の会員ログイン) |
+| `FIELD_URL`、`FIELD_TENANT_ID`、`FIELD_API_KEY` | 毎日の数字（登録、使った人、続けて使っている割合など）を送る TACHYON Field の API のアドレス、会社のテナントの ID、送るだけの鍵。3つそろうまで、数えも送りもしない。[送るもの](#field-に送る数字) |
 | `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
 | `APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_HOST` | 通知の鍵と一緒に使う値 |
 | `FCM_KEY` | Android の通知の鍵（サービスアカウントの JSON）の中身。ファイルで渡すなら `FCM_KEY_FILE` |
@@ -117,6 +118,15 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `TURN_KEY_ID`、`TURN_KEY_TOKEN` | 直接つながらない通話を中継する、Cloudflare Realtime の TURN の鍵。有料になることがある。付けないと中継なしで試す |
 
 止める合図（SIGTERM）を受けると、接続を閉じ、残りを片づけて10秒以内に終わります。端末は自分でつなぎ直します。
+
+## Field に送る数字
+
+登録の数や使われ方は、TACHYON Field のダッシュボードで見ます。サーバーは1時間ごとと、日本時間の日付が変わる直前に数え、変わった分だけを送ります（`server/src/figures.rs`）。
+
+- 送るのは日ごとの件数だけです。名前、ID、メッセージ、通報の中身は送りません。
+- 数えるもの: 新しい登録、退会、登録している人、使った人（その日、7日間、30日間）、友だちがいる人、送られたメッセージ、メッセージを送った人、翌日・7日後・30日後も使った人、通報（来た数、未対応、24時間を過ぎたもの）。ボットは数えません。
+- 「使った人」は、アプリを開いた人です。鍵をなくして最初からやり直した人は、1人のままで、新しい登録には入りません。
+- 送れなかった分は、次に数えるときに送り直します。初めてつないだときは、後からでも数えられるものを、90日前までさかのぼって送ります。
 
 ## TACHYON の会員ログイン
 

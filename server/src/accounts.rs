@@ -21,7 +21,7 @@ use crate::db::{self, from_row, Conn, Db};
 use uuid::Uuid;
 
 use crate::{
-    envelopes, api::{bad, check_handle, check_name, forbidden, insert_user, missing, Api, ApiError},
+    envelopes, figures::is_another_day, api::{bad, check_handle, check_name, forbidden, insert_user, missing, Api, ApiError},
     hub::Event,
     now_ms, push,
     store::User,
@@ -123,7 +123,7 @@ impl FromRequestParts<State> for Visitor {
         let Seen(visitor, seen) = found.ok_or_else(denied)?;
         // Only the app itself asks for the home screen. A phone in a drawer goes on fetching what it
         // is rung for, and that does not mean that anybody uses it.
-        if let Some(device) = visitor.device.as_ref().filter(|_| visitor.active && now_ms() - seen > HOUR && parts.uri.path() == "/v1/home") {
+        if let Some(device) = visitor.device.as_ref().filter(|_| visitor.active && (now_ms() - seen > HOUR || is_another_day(now_ms(), seen)) && parts.uri.path() == "/v1/home") {
             db::query("UPDATE devices SET seen_at = ? WHERE key = ?").bind(now_ms()).bind(device).execute(&state.db).await?;
         }
         Ok(visitor)
