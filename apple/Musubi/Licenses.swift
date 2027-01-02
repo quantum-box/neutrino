@@ -1,11 +1,10 @@
 import SwiftUI
 
 /// Parts of this app that others made, and the terms that came with them. Written by licenses/collect.py.
-struct License: Decodable, Identifiable {
+struct License: Decodable {
     let names: [String]
     let text: String
 
-    var id: String { names[0] }
     var title: String { names.prefix(3).joined(separator: "、") + (names.count > 3 ? " ほか\(names.count - 3)件" : "") }
 
     static func all() -> [License] {
@@ -20,8 +19,9 @@ struct LicensesView: View {
     var body: some View {
         List {
             Section {
-                ForEach(all) { license in
-                    NavigationLink(license.title) { LicenseView(license: license) }
+                // By place: one part can come with several texts, so its name is there more than once.
+                ForEach(all.indices, id: \.self) { place in
+                    NavigationLink(all[place].title) { LicenseView(license: all[place]) }
                 }
             } header: {
                 Text("このアプリは、次のソフトウェアを使っています。").textCase(nil)
