@@ -201,14 +201,14 @@ fn files() -> Files {
 
 fn way() -> std::result::Result<Way, Box<dyn std::error::Error>> {
     let set = crate::clock::setting;
-    let need = |name: &str| set(name).ok_or(format!("the key for notifications also needs {name}"));
-    let apple = match set("APNS_KEY") {
-        Some(key) => {
-            let host = set("APNS_HOST").unwrap_or_else(|| "https://api.sandbox.push.apple.com".into());
-            Some(Apns::new(&host, &need("APNS_TOPIC")?, &need("APNS_KEY_ID")?, &need("APNS_TEAM_ID")?, &key)?)
+    let apple = set("APNS_KEY").and_then(|key| match Apns::from_settings(&key, set) {
+        Ok(apns) => Some(apns),
+        // Here it would stop every request, and chats work without it.
+        Err(error) => {
+            tracing::error!(%error, "iPhones are not rung: the key for Apple's notifications cannot be used");
+            None
         }
-        None => None,
-    };
+    });
     let google = set("FCM_KEY").map(|key| Fcm::new(google::HOST, &key)).transpose()?;
     Ok(if apple.is_none() && google.is_none() { Way::Off } else { Way::Real { apple, google } })
 }

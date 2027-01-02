@@ -129,9 +129,13 @@ final class Store {
         keys?.restart.flatMap { $0.device == thisDevice || $0 == seenRestart ? nil : $0 }
     }
 
+    /// There is one. The system may start the app for a call, without anything on screen.
+    private(set) static var current: Store?
     static func ifPossible() -> Store? {
+        if let current { return current }
         do { _ = try Keychain.certainSession() } catch { return nil }
-        return Store()
+        current = Store()
+        return current
     }
 
     init() {
@@ -1058,7 +1062,7 @@ final class Store {
         }
     }
 
-    private func registerPush() async {
+    func registerPush() async {
         #if os(iOS)
         if let token, !waiting { await Push.register(token) { self.token == token } }
         #endif
@@ -1323,6 +1327,7 @@ final class Store {
         defer { catchingUp = false }
         repeat {
             syncAgain = false
+            let began = Date.now
             // If my own list is in doubt, this device cannot tell who is who.
             guard ready, let vault, let mine else { return }
             do {
@@ -1364,6 +1369,7 @@ final class Store {
                 // Only now does this device know what is there and what was read.
                 await tidyNotices()
                 guard vault === self.vault else { throw CancellationError() }
+                if !failed { PhoneCalls.shared.caughtUp(asOf: began) }
                 #endif
             } catch {
                 if vault === self.vault, (error as? KeyError)?.word == "unreadable" { vault.isUnreadable() }

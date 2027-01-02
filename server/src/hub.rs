@@ -50,6 +50,10 @@ impl Hub {
         self.0.lock().unwrap().get(user_id).is_some_and(|all| all.iter().any(|(_, tx)| !tx.is_closed()))
     }
 
+    pub fn is_device_connected(&self, user_id: &str, device: &str) -> bool {
+        self.0.lock().unwrap().get(user_id).is_some_and(|all| all.iter().any(|(d, tx)| d.as_deref() == Some(device) && !tx.is_closed()))
+    }
+
     /// Ends every live connection. The devices connect again.
     pub fn close(&self) {
         self.0.lock().unwrap().clear();

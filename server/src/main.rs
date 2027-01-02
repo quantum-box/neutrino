@@ -57,11 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) => Ok(None),
     };
     let apns = match key("APNS_KEY")? {
-        Some(key) => {
-            let need = |name: &str| set(name).ok_or(format!("the key for notifications also needs {name}"));
-            let host = set("APNS_HOST").unwrap_or_else(|| "https://api.sandbox.push.apple.com".into());
-            Some(Apns::new(&host, &need("APNS_TOPIC")?, &need("APNS_KEY_ID")?, &need("APNS_TEAM_ID")?, &key)?)
-        }
+        Some(key) => Some(Apns::from_settings(&key, set)?),
         None => None,
     };
     let fcm = key("FCM_KEY")?.map(|key| Fcm::new(google::HOST, &key)).transpose()?;

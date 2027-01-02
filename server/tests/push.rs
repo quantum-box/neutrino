@@ -185,6 +185,98 @@ async fn dangers_to_the_account_ring_once_and_not_where_they_come_from() {
     assert_eq!(sent(&s).await, [], "already known");
 }
 
+async fn register_for_calls(s: &Server, who: &Person, token: &str, calls: &str) {
+    let (status, body) = s.call(&who.token, Method::PUT, "/v1/push", json!({ "token": token, "key": KEY, "calls": calls })).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+async fn live(s: &Server, who: &Person) -> impl Sized {
+    let mut request = format!("ws://{}/v1/ws", s.base).into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {}", who.token).parse().unwrap());
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+fn kinds(sent: &[Sent]) -> Vec<(&str, &str)> {
+    let mut all: Vec<_> = sent.iter().map(|s| (s.token.as_str(), s.kind)).collect();
+    all.sort();
+    all
+}
+
+#[tokio::test]
+async fn a_call_rings_an_iphone_in_a_way_of_its_own() {
+    let s = Server::start(None).await;
+    let (a, b) = (s.join("aoi").await, s.join("haru").await);
+    let room = s.befriend(&a, &b, "haru").await;
+    let pad = second_device(&s, &b).await;
+    let phone = second_device(&s, &b).await;
+    register_for_calls(&s, &b, "bbbbbbbb01", "CCCCCCCC01").await;
+    // Not from Apple, and one of an app that does not know of this yet.
+    register_android(&s, &pad, "android-phone").await;
+    register(&s, &phone, "bbbbbbbb03").await;
+    let place = format!("/v1/mls/rooms/{room}/envelopes");
+    let id = "0123456789abcdef0123456789abcdef";
+    let call = |name: &str, call: &str, notify: bool| json!({ "id": name, "bytes": common::envelope(&room, 0, 1, name), "notify": notify, "call": call });
+
+    let n = s.post(&a.token, &place, call("c1", id, true)).await.1["n"].clone();
+    let first = sent(&s).await;
+    assert_eq!(kinds(&first), [("android-phone", "alert"), ("bbbbbbbb03", "alert"), ("cccccccc01", "voip")]);
+    let ring = first.iter().find(|s| s.kind == "voip").unwrap();
+    assert_eq!(open(ring), json!({ "kind": "call", "room": room, "n": n, "unread": 1, "call": id }));
+    assert_eq!(ring.payload.as_object().unwrap().keys().collect::<Vec<_>>(), ["m"], "nothing else for Apple");
+    // It did not connect, so it may be off: it hears of it as of any message.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let later = sent(&s).await;
+    assert_eq!(kinds(&later), [("bbbbbbbb01", "alert")]);
+    assert_eq!(open(&later[0])["kind"], "message");
+
+    // Connected, it is told at once all the same, and then it knows by itself.
+    let socket = live(&s, &b).await;
+    s.post(&a.token, &place, call("c2", id, true)).await;
+    assert_eq!(kinds(&sent(&s).await), [("cccccccc01", "voip")]);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(kinds(&sent(&s).await), [("android-phone", "alert"), ("bbbbbbbb03", "alert")]);
+    drop(socket);
+
+    // An ordinary message is none.
+    s.seal(&a.token, &room, "m1", "x").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(sent(&s).await.iter().all(|s| s.kind == "alert"));
+
+    for bad in [call("c3", "0123", true), call("c3", &id.to_uppercase(), true), call("c3", id, false)] {
+        assert_eq!(s.post(&a.token, &place, bad).await.0, 400);
+    }
+    assert_eq!(s.call(&b.token, Method::PUT, &format!("/v1/rooms/{room}/mute"), Value::Null).await.0, 200);
+    s.post(&a.token, &place, call("c4", id, true)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(sent(&s).await, [], "no notice, no call");
+}
+
+#[tokio::test]
+async fn only_the_phone_of_now_rings_for_calls() {
+    let s = Server::start(None).await;
+    let (a, b, c) = (s.join("aoi").await, s.join("haru").await, s.join("mina").await);
+    let room = s.befriend(&a, &b, "haru").await;
+    let call = |name: &str| json!({ "id": name, "bytes": common::envelope(&room, 0, 1, name), "notify": true, "call": "0123456789abcdef0123456789abcdef" });
+    let place = format!("/v1/mls/rooms/{room}/envelopes");
+    register_for_calls(&s, &b, "bbbbbbbb01", "cccccccc01").await;
+    // The same phone, used by somebody else now.
+    register_for_calls(&s, &c, "bbbbbbbb01", "cccccccc01").await;
+    s.post(&a.token, &place, call("c1")).await;
+    assert_eq!(sent(&s).await, []);
+    register_for_calls(&s, &b, "bbbbbbbb02", "cccccccc02").await;
+    // Without it, calls are messages again.
+    register(&s, &b, "bbbbbbbb02").await;
+    s.post(&a.token, &place, call("c2")).await;
+    assert_eq!(kinds(&sent(&s).await), [("bbbbbbbb02", "alert")]);
+    register_for_calls(&s, &b, "bbbbbbbb02", "cccccccc02").await;
+    s.post(&b.token, "/v1/logout", json!({})).await;
+    s.post(&a.token, &place, call("c3")).await;
+    assert_eq!(sent(&s).await, []);
+    for bad in [json!({ "token": "bbbbbbbb01", "key": KEY, "calls": "../x/../y" }), json!({ "service": "google", "token": "android-phone", "key": KEY, "calls": "cccccccc01" })] {
+        assert_eq!(s.call(&a.token, Method::PUT, "/v1/push", bad).await.0, 400);
+    }
+}
+
 fn openssl(args: &[&str], input: &str) -> String {
     let mut run = Command::new("/usr/bin/openssl").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     run.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -233,7 +325,8 @@ async fn apple_is_asked_as_it_wants_and_dead_tokens_are_dropped() {
         s.seal(&a.token, &room, "m1", "x").await;
     }
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let seen = seen.lock().unwrap().clone();
+    let all = seen;
+    let seen = all.lock().unwrap().clone();
     assert_eq!(seen.len(), 7, "one was tried again");
     for (_, headers, body, version) in &seen {
         assert_eq!(*version, Version::HTTP_2);
@@ -248,6 +341,24 @@ async fn apple_is_asked_as_it_wants_and_dead_tokens_are_dropped() {
     }
     let left: Vec<String> = chat_server::db::query_scalar("SELECT token FROM pushes ORDER BY token").fetch_all(&s.state.db).await.unwrap();
     assert_eq!(left, ["dddddddd02", "dddddddd03", "dddddddd05", "dddddddd06"]);
+
+    // A call goes to another address, which may be dead by itself.
+    let b = s.join("friend7").await;
+    let room = s.befriend(&a, &b, "friend7").await;
+    register_for_calls(&s, &b, "dddddddd07", "dddddddd04").await;
+    let call = json!({ "id": "c", "bytes": common::envelope(&room, 0, 1, "c"), "notify": true, "call": "0123456789abcdef0123456789abcdef" });
+    assert_eq!(s.post(&a.token, &format!("/v1/mls/rooms/{room}/envelopes"), call).await.0, 200);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let all = all.lock().unwrap()[7..].to_vec();
+    assert_eq!(all.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["dddddddd04", "dddddddd07"]);
+    let (ring, alert) = (&all[0].1, &all[1].1);
+    assert_eq!((&ring["apns-topic"], &ring["apns-push-type"], &ring["apns-priority"]), (&"jp.example.app.voip".parse().unwrap(), &"voip".parse().unwrap(), &"10".parse().unwrap()));
+    let until: i64 = ring["apns-expiration"].to_str().unwrap().parse().unwrap();
+    assert!(until <= chat_server::now_ms() / 1000 + 30, "nobody rings for longer");
+    assert!(ring.get("apns-collapse-id").is_none());
+    assert_eq!((&alert["apns-topic"], &alert["apns-collapse-id"]), (&"jp.example.app".parse().unwrap(), &"0123456789abcdef0123456789abcdef".parse().unwrap()));
+    assert_eq!(chat_server::db::query_scalar::<i64>("SELECT COUNT(*) FROM call_pushes").fetch_one(&s.state.db).await.unwrap(), 0);
+    assert!(chat_server::db::query_scalar::<i64>("SELECT COUNT(*) FROM pushes WHERE token = 'dddddddd07'").fetch_one(&s.state.db).await.unwrap() == 1);
 }
 
 async fn register_android(s: &Server, who: &Person, id: &str) {
