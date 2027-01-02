@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::{
     accounts::{still_active, Me},
     api::{bad, forbidden, missing, Api, ApiError},
-    clock, db, files, gateway::{Gateway, Trouble}, now_ms, push, State,
+    clock, db, files, gateway::{Gateway, Trouble}, now_ms, push, switches::Part, State,
 };
 
 /// Unless `STICKERS_MODEL` says otherwise.
@@ -246,6 +246,7 @@ pub async fn order(Ctx(state): Ctx<State>, me: Me, Json(new): Json<Order>) -> Ap
     if db::query_scalar::<bool>("SELECT EXISTS (SELECT 1 FROM sets WHERE id = ?)").bind(&new.id).fetch_one(&state.db).await? {
         return my_set(&state, &me, &new.id).await.map(|()| Json(json!({})));
     }
+    state.switches.check(Part::Stickers).await?;
     let Some(asked) = seal(&new.key, json!(Asked { from: new.from, style: new.style, wishes: new.wishes.clone() }).to_string().as_bytes()) else { return Err(bad("スタンプの頼み方が正しくありません")) };
     // Before anybody can begin with it.
     state.files.put(&asked_at(&new.id), asked.into()).await.map_err(unkept)?;

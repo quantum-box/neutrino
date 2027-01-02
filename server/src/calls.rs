@@ -19,6 +19,7 @@ use crate::{
     hub::Event,
     now_ms,
     operators::may_reach_others,
+    switches::Part,
     State,
 };
 
@@ -110,7 +111,8 @@ pub async fn servers(Ctx(state): Ctx<State>, Human(me): Human) -> Api<Value> {
     if !state.calls.stun.is_empty() {
         servers.push(json!({ "urls": state.calls.stun }));
     }
-    if let Some(relay) = &state.calls.relay {
+    let relay = if state.switches.is_stopped(Part::Relay).await { None } else { state.calls.relay.as_ref() };
+    if let Some(relay) = relay {
         // Its own list also has a STUN server, which is no use twice.
         let given = clock::here(relay.open()).await.unwrap_or_default();
         servers.extend(given.into_iter().filter(|s| s.get("username").is_some()));

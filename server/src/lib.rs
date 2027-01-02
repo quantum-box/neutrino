@@ -23,6 +23,7 @@ pub mod operators;
 mod painter;
 mod push;
 mod store;
+mod switches;
 mod tasks;
 #[cfg(target_arch = "wasm32")]
 mod worker;
@@ -41,6 +42,7 @@ pub use figures::Field;
 pub use files::Files;
 pub use member::Member;
 pub use painter::Painter;
+pub use switches::{Part, Switches};
 pub use push::{Apns, Fcm, Push, Sent, Service, Way};
 
 pub struct Inner {
@@ -61,6 +63,7 @@ pub struct Inner {
     pub files: Files,
     pub calls: Calls,
     pub painter: Painter,
+    pub switches: Switches,
     /// Where the numbers of each day go, if that is set up.
     pub field: Option<Field>,
     /// ID searches per person in the current minute, against trying many IDs.
@@ -113,6 +116,7 @@ impl State {
             files: Files::Off,
             calls: Calls::new(clock::setting),
             painter: Painter::new(clock::setting),
+            switches: Switches::new(clock::setting),
             field: Field::from_settings(),
             searches: Mutex::default(),
             ledger_asks: Mutex::default(),
@@ -156,6 +160,12 @@ impl State {
     /// And for where the figures go.
     pub fn with_field(mut self, field: Field) -> Self {
         Arc::get_mut(&mut self.0).expect("nobody else has it yet").field = Some(field);
+        self
+    }
+
+    /// And for what is stopped.
+    pub fn with_switches(mut self, switches: Switches) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").switches = switches;
         self
     }
 

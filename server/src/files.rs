@@ -19,6 +19,7 @@ use crate::{
     db::{query, query_as, query_scalar},
     now_ms,
     operators::may_reach_others,
+    switches::Part,
     State,
 };
 
@@ -157,6 +158,7 @@ pub async fn put(Ctx(state): Ctx<State>, me: Me, Path((room, file)): Path<(Strin
     if !is_name(&file) || bytes.is_empty() {
         return Err(bad("写真の形式が正しくありません"));
     }
+    state.switches.check(Part::Photos).await?;
     let size = bytes.len() as i64;
     let mut tx = state.write().await?;
     still_active(&mut tx, &me.1).await?;

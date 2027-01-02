@@ -25,6 +25,7 @@ use crate::{
     hub::Event,
     now_ms, push,
     store::User,
+    switches::Part,
     State, Who,
 };
 
@@ -555,6 +556,7 @@ pub async fn check_free(Ctx(state): Ctx<State>, Json(input): Json<Wish>) -> Api<
 }
 
 pub async fn signup(Ctx(state): Ctx<State>, Json(input): Json<Signup>) -> Api<Session> {
+    state.switches.check(Part::Signup).await?;
     check_handle(&input.handle)?;
     let name = check_name(&input.name)?.to_owned();
     let device = input.proof.check(&input.ticket)?;
