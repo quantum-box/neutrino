@@ -375,7 +375,7 @@ struct MembersView: View {
 
     private func row(_ member: User) -> some View {
         HStack(spacing: 12) {
-            Avatar(name: member.name)
+            Avatar(name: member.name, id: member.id)
             VStack(alignment: .leading) {
                 Text(member.name).font(.headline)
                 Text(note(member)).font(.subheadline).foregroundStyle(.secondary)
@@ -489,7 +489,7 @@ struct PersonView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                Avatar(name: found.user.name).scaleEffect(1.6).padding(.vertical, 24)
+                Avatar(name: found.user.name, id: found.user.id).scaleEffect(1.6).padding(.vertical, 24)
                 VStack(spacing: 4) {
                     Text(found.user.name).font(.title2.bold())
                     Text("@\(found.user.handle)").foregroundStyle(.secondary)

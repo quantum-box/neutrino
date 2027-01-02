@@ -334,7 +334,7 @@ private sealed interface AddStep {
     val add = { work.run { asked = !store.add(found) } }
     FormPage("友だちを追加", onBack) {
         Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
-            Avatar(user.name, size = 74.dp)
+            Avatar(user.name, size = 74.dp, id = user.id)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(user.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text("@${user.handle}", color = quiet, textAlign = TextAlign.Center)

@@ -1,6 +1,7 @@
 package dev.musubi.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,7 +68,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -79,6 +91,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -146,8 +159,8 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     BackHandler(place.search != null) { place.search = null }
 
     Scaffold(Modifier.imePadding(), floatingActionButton = { if (place.search == null) NewChat() }, topBar = {
-        Column {
-            TopAppBar({ Text(if (!store.online) "接続中…" else if (store.catchingUp) "受信中…" else "トーク") },
+        TalkBar(rooms.takeIf { place.search == null }) { hello ->
+            TopAppBar({ Text(if (!store.online) "接続中…" else if (store.catchingUp) "受信中…" else hello ?: "トーク", fontWeight = if (LocalColors.current.theme.isPlain) null else FontWeight.Bold) }, colors = barColors(),
                 navigationIcon = { if (place.search != null) IconButton({ place.search = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "検索を終わる") } },
                 actions = {
                     if (place.search == null) IconButton({ place.search = "" }) { Icon(Icons.Default.Search, "検索") }
@@ -179,10 +192,40 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
                 }
                 if (rooms.isEmpty() && hits.isEmpty() && store.loaded) {
                     if (search.isNotEmpty()) { if (searched == search) item("empty") { Nothing("「$search」は見つかりませんでした", null) } }
-                    else if (store.requests.isEmpty()) item("empty") { Nothing("トークはまだありません", "友だちを追加すると、ここに表示されます。") { nav.open(Screen.AddFriend) } }
+                    else if (store.requests.isEmpty()) item("empty") { Beginning { nav.open(Screen.AddFriend) } }
                 }
             }
         }
+    }
+}
+
+/** What whoever has just come sees first. */
+@Composable private fun Beginning(onAdd: () -> Unit) {
+    val colors = LocalColors.current
+    if (colors.theme.isPlain) return Nothing("トークはまだありません", "友だちを追加すると、ここに表示されます。", onAdd)
+    val (title, text) = when (colors.theme) {
+        Theme.People -> "だれと話す？" to "友だちが増えるほど、画面に色が増えます。"
+        Theme.Sunny -> "最初のひとりを呼ぼう" to "QR コードを見せるか、リンクを送るだけです。"
+        else -> "あなたの窓に、灯りがつきました" to "友だちが来ると、となりの窓もともります。"
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+        if (colors.theme != Theme.Windows) Image(painterResource(if (colors.theme == Theme.People) R.drawable.empty_people else R.drawable.empty_sunny), null, Modifier.width(260.dp).padding(bottom = 12.dp))
+        Text(title, style = MaterialTheme.typography.headlineSmall.copy(lineBreak = LineBreak.Heading), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(text, color = colors.quiet, textAlign = TextAlign.Center, style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
+        MainButton("友だちを追加", modifier = Modifier, onClick = onAdd)
+    }
+}
+
+/** The top of the list. [rooms]: for the town, one house each. */
+@Composable private fun TalkBar(rooms: List<Room>?, content: @Composable (hello: String?) -> Unit) {
+    val colors = LocalColors.current
+    if (colors.theme != Theme.Windows) return Column { content(null) }
+    val time = daytime()
+    val sky = Brush.verticalGradient(listOf(time.high, time.low))
+    Column(Modifier.background(sky)) {
+        CompositionLocalProvider(LocalColors provides colors.copy(bar = time.high, barInk = time.ink, sky = sky)) { content(time.hello) }
+        // Not where there is little height, as on a phone that lies on its side.
+        if (rooms != null && LocalConfiguration.current.screenHeightDp > 480) Town(if (rooms.isEmpty()) listOf(false, true) else rooms.map { it.unread > 0 }, time, Modifier.fillMaxWidth().height(96.dp))
     }
 }
 
@@ -194,6 +237,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     Box(Modifier.fillMaxWidth(), Alignment.Center) {
         OutlinedTextField(text, onChange, Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp).focusRequester(focus), singleLine = true,
             placeholder = { Text("検索") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+            colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surface, unfocusedContainerColor = MaterialTheme.colorScheme.surface),
             trailingIcon = { if (text.isNotEmpty()) IconButton({ onChange(""); focus.requestFocus() }) { Icon(Icons.Default.Close, "文字を消す") } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { manager.clearFocus() }))
     }
@@ -285,9 +329,13 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
 @Composable private fun RoomRow(room: Room, me: String) {
     val store = LocalStore.current
     val nav = LocalNav.current
-    val quiet = LocalColors.current.quiet
     val large = isLargeText()
     val name = room.name(me)
+    val colors = LocalColors.current
+    val tone = Tone.of(room, me)
+    // In their colour, until it is read.
+    val isLit = colors.theme == Theme.People && room.unread > 0
+    val quiet = if (isLit) Color.White else colors.quiet
     val stop = store.stop(room)
     val waiting = store.outgoing.lastOrNull { it.roomId == room.id }
     val draft = store.drafts[room.id] ?: ""
@@ -302,21 +350,27 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
         if (room.muted == true) Icon(Icons.Default.NotificationsOff, "通知オフ", Modifier.size(16.dp), quiet)
         room.lastMessage?.let { Text(it.createdAt.short, color = quiet, style = MaterialTheme.typography.bodyMedium) }
     }
-    Row(Modifier.fillMaxWidth().clickable { nav.open(Screen.Chat(room.id)) }.heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+    val shape = when {
+        isLit -> Modifier.background(tone.strong)
+        // A card each.
+        colors.theme == Theme.Sunny -> Modifier.padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(24.dp)).background(if (colors.dark) colors.received else Color.White)
+        else -> Modifier
+    }
+    Row(Modifier.fillMaxWidth().then(shape).clickable { nav.open(Screen.Chat(room.id)) }.heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = if (isLit) 16.dp else 10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        if (!large) Avatar(name, room.kind == "group")
+        if (!large) Avatar(name, room.kind == "group", if (colors.theme.isPlain) 46.dp else 50.dp, Tone.key(room, me), if (isLit) lerp(tone.strong, Color.Black, 0.25f) else tone.strong)
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
+                Text(name, Modifier.weight(1f), if (isLit) Color.White else Color.Unspecified, fontWeight = if (colors.theme == Theme.People) FontWeight.ExtraBold else null, style = MaterialTheme.typography.titleMedium, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
                 if (!large) about()
             }
             if (large) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { about() }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(preview, Modifier.weight(1f), quiet, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (stop is Store.Stop.Invited) Icon(Icons.Default.MarkEmailUnread, null, tint = LocalColors.current.accent)
+                if (stop is Store.Stop.Invited) Icon(Icons.Default.MarkEmailUnread, null, tint = if (isLit) Color.White else colors.accent)
                 else if (room.unread > 0) Text(if (room.unread > 99) "99+" else "${room.unread}",
-                    Modifier.background(LocalColors.current.fill, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp).clearAndSetSemantics { contentDescription = "未読 ${room.unread}件" },
-                    Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Modifier.background(if (isLit) Color.White else colors.fill, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp).clearAndSetSemantics { contentDescription = "未読 ${room.unread}件" },
+                    if (isLit) Color(0xFF1F1715) else Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -370,5 +424,5 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     }
     val modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
     if (large) Column(modifier, Arrangement.spacedBy(8.dp)) { words(Modifier); actions() }
-    else Row(modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Avatar(user.name); words(Modifier.weight(1f)); actions() }
+    else Row(modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Avatar(user.name, id = user.id); words(Modifier.weight(1f)); actions() }
 }

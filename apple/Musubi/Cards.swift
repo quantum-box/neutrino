@@ -4,6 +4,7 @@ import UserNotifications
 /// A poll or a plan inside a chat. A poll turns into its plan in the same place.
 struct CardView: View {
     @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
     let card: Card
     let room: Room
     let edit: () -> Void
@@ -50,7 +51,8 @@ struct CardView: View {
         }
         .padding(14)
         .frame(maxWidth: 320, alignment: .leading)
-        .background(Color.received, in: .rect(cornerRadius: 18))
+        .foregroundStyle(theme.cardInk, theme.cardQuiet)
+        .background(.received, in: .rect(cornerRadius: 18))
         .animation(.default, value: card)
         .confirmationDialog("「\(card.title)」を取り消しますか？", isPresented: $cancelling, titleVisibility: .visible) {
             Button("取り消す", role: .destructive) { Task { await store.cancel(card, in: room.id) } }
@@ -201,6 +203,7 @@ private struct SendSheet<Fields: View>: View {
 /// Everything that was agreed on, in all chats.
 struct PlansView: View {
     @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
     @Environment(\.scenePhase) private var phase
     @State private var permission: UNAuthorizationStatus?
     /// Ticked off since this came on screen.
@@ -259,6 +262,7 @@ struct PlansView: View {
                     ContentUnavailableView("予定はありません", systemImage: "calendar", description: Text("トークで決めた予定と、秘書に頼んだ用事が、ここに表示されます。"))
                 }
             }
+            .themedForm(theme)
             .navigationTitle(store.online ? "予定" : "接続中…")
             .task(id: phase) { permission = await Reminders.permission() }
             .onDisappear { finished = [] }

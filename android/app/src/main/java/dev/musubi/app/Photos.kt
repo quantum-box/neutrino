@@ -233,7 +233,7 @@ private fun size(width: Int, height: Int): DpSize {
         }
         val error = MaterialTheme.colorScheme.error
         if (item.held) Box {
-            TextButton({ menu = true }, colors = ButtonDefaults.textButtonColors(contentColor = error)) { Icon(Icons.Default.Error, null, Modifier.size(18.dp)); Text("未送信", Modifier.padding(start = 6.dp)) }
+            TextButton({ menu = true }, colors = ButtonDefaults.textButtonColors(contentColor = LocalColors.current.over ?: error)) { Icon(Icons.Default.Error, null, Modifier.size(18.dp)); Text("未送信", Modifier.padding(start = 6.dp)) }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("もう一度送信") }, { menu = false; store.retry(item) })
                 DropdownMenuItem({ Text("削除", color = error) }, { menu = false; store.discard(item) })

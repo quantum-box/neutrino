@@ -9,7 +9,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animate
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -84,6 +88,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
@@ -161,7 +166,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@Composable fun ChatScreen(room: Room) = key(room.id) {
+@Composable fun ChatScreen(room: Room) = key(room.id) { RoomLook(room) { Chat(room) } }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun Chat(room: Room) {
     val (store, nav) = LocalStore.current to LocalNav.current
     // Stays open when the text field makes way for a notice.
     var dialog: ChatDialog? by remember { mutableStateOf(null) }
@@ -172,12 +180,18 @@ import kotlinx.coroutines.launch
             if (room.kind == "group") Icon(Icons.Outlined.Group, "メンバー") else Icon(Icons.Outlined.Info, "トークの情報")
         }
     }, bottom = {
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
-            val stop = store.stop(room)
-            if (stop != null) StopNotice(stop, room) else {
-                if (isWithBot) Text("人ではなくボットです。ここに書いたことは、ボットを動かしている人が読めます。", Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                    LocalColors.current.quiet, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
-                MessageInput(room, if (room.isSecretary) "秘書に頼む" else "メッセージ", if (room.isSecretary || isWithBot) null else { it -> dialog = it })
+        Column {
+            val colors = LocalColors.current
+            val time = if (colors.theme == Theme.Windows) daytime() else null
+            // A light in the window while somebody is there, and after they spoke last. Makes way for the keyboard.
+            if (time != null && !WindowInsets.isImeVisible) Town(listOf(store.typing[room.id] != null || room.lastMessage?.let { it.senderId != store.me?.id } == true), time, Modifier.fillMaxWidth().height(64.dp))
+            Column(Modifier.fillMaxWidth().then(if (time != null) Modifier.background(time.near) else Modifier).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+                val stop = store.stop(room)
+                if (stop != null) StopNotice(stop, room) else {
+                    if (isWithBot) Text("人ではなくボットです。ここに書いたことは、ボットを動かしている人が読めます。", Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        if (time != null) Color.White else LocalColors.current.quiet, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
+                    MessageInput(room, if (room.isSecretary) "秘書に頼む" else "メッセージ", if (room.isSecretary || isWithBot) null else { it -> dialog = it })
+                }
             }
         }
     }) { MessageList(room, Modifier.fillMaxSize().padding(it)) }
@@ -253,6 +267,15 @@ sealed interface ChatDialog {
         if (isNew) goTo(first, 0.7f)
     }
 
+    // What comes while the chat is open comes in with a movement. Not what is only loaded, nor what was waiting before.
+    val arrivals = remember { mutableMapOf<String, Animatable<Float, AnimationVector1D>>() }
+    val waitedBefore = remember { outgoing.map { it.id }.toSet() }
+    val knownUntil = remember { longArrayOf(Long.MAX_VALUE) }
+    if (all != null && (knownUntil[0] == Long.MAX_VALUE || !store.isCaughtUp)) knownUntil[0] = all.lastOrNull()?.seq ?: 0L
+    /** Where its movement is. What I sent goes on with the one that began before it was out. */
+    fun arrival(message: Message): Animatable<Float, AnimationVector1D>? = arrivals[message.clientId]
+        ?: if (message.seq > knownUntil[0] && (message.senderId != me || message.answer != null)) Animatable(0f).also { arrivals[message.clientId] = it } else null
+
     // The list holds on to what is on screen. At the end, and for what I just sent, it goes to the newest.
     val (sent, last) = (photos.lastOrNull()?.id ?: outgoing.lastOrNull()?.id) to messages.lastOrNull()
     val end = listOf(sent, last?.seq, typing, isThinking)
@@ -271,12 +294,12 @@ sealed interface ChatDialog {
             if (isThinking) item("thinking") { Aside("考えています…") }
             if (typing != null) item("typing") { Aside("${store.user(typing).name}さんが入力中…") }
             items(photos.asReversed(), { "photo:${it.id}" }) { SendingPhotoBubble(it) }
-            items(outgoing.asReversed(), { "out:${it.id}" }) { Pending(it) }
+            items(outgoing.asReversed(), { "out:${it.id}" }) { Arriving(if (it.id in waitedBefore) null else arrivals.getOrPut(it.id) { Animatable(0f) }, true) { Pending(it) } }
             itemsIndexed(newestFirst, { _, message -> "in:${message.seq}" }) { index, message ->
-                MessageRow(message, newestFirst.getOrNull(index + 1), room, read?.takeIf { it.first == message.seq }?.second, message.seq == firstNew, message.seq == found, canPost, { dialog = it }, { opened = message }, ::show, extra)
+                Arriving(arrival(message), message.senderId == me && message.answer == null) { MessageRow(message, newestFirst.getOrNull(index + 1), room, read?.takeIf { it.first == message.seq }?.second, message.seq == firstNew, message.seq == found, canPost, { dialog = it }, { opened = message }, ::show, extra) }
             }
             if (room.id in store.hasEarlier) item("earlier") {
-                Box(Modifier.fillMaxWidth(), Alignment.Center) { TextButton({ store.showEarlier(room.id) }) { Text("以前のメッセージを表示") } }
+                Box(Modifier.fillMaxWidth(), Alignment.Center) { TextButton({ store.showEarlier(room.id) }, colors = ButtonDefaults.textButtonColors(contentColor = LocalColors.current.run { over ?: accent })) { Text("以前のメッセージを表示") } }
             }
         }
         val isAway by remember { derivedStateOf { list.firstVisibleItemIndex > 1 } }
@@ -306,8 +329,8 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
     }.firstOrNull { it.second > 0 }
 }
 
-@Composable private fun Quiet(text: String, modifier: Modifier = Modifier, align: TextAlign? = null) =
-    Text(text, modifier, LocalColors.current.quiet, textAlign = align, style = MaterialTheme.typography.bodySmall)
+@Composable private fun Quiet(text: String, modifier: Modifier = Modifier, align: TextAlign? = null, color: Color = LocalColors.current.run { over ?: quiet }) =
+    Text(text, modifier, color, textAlign = align, style = MaterialTheme.typography.bodySmall)
 
 @Composable private fun Aside(text: String) = Quiet(text, Modifier.fillMaxWidth().padding(top = 10.dp))
 
@@ -322,17 +345,21 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
     val light by animateColorAsState(if (isFound) LocalColors.current.accent.copy(alpha = 0.3f) else Color.Transparent, tween(400))
     Column(Modifier.fillMaxWidth().background(light, RoundedCornerShape(18.dp)).padding(top = if (newSpeaker) 10.dp else 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         if (pause) Text(buildAnnotatedString { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(message.createdAt.day) }; append(" ${message.createdAt.clock}") },
-            Modifier.padding(vertical = 10.dp).semantics { heading() }, LocalColors.current.quiet, style = MaterialTheme.typography.bodySmall)
+            Modifier.padding(vertical = 10.dp).semantics { heading() }, LocalColors.current.run { over ?: quiet }, style = MaterialTheme.typography.bodySmall)
         if (isFirstNew) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             HorizontalDivider(Modifier.weight(1f))
-            Text("ここから未読", color = LocalColors.current.accent, style = MaterialTheme.typography.labelMedium)
+            Text("ここから未読", color = LocalColors.current.run { over ?: accent }, style = MaterialTheme.typography.labelMedium)
             HorizontalDivider(Modifier.weight(1f))
         }
         if (message.missing > 0) Event("この前に、届かなかったメッセージが${message.missing}件あります")
-        if (message.isSaid) Column(Modifier.fillMaxWidth().padding(start = if (mine) 48.dp else 0.dp, end = if (mine) 0.dp else 48.dp), Arrangement.spacedBy(4.dp), if (mine) Alignment.End else Alignment.Start) {
+        if (message.isSaid) Row(Modifier.fillMaxWidth()) {
+            // In a group, whose words these are.
+            if (!mine && room.kind == "group" && message.answer == null) Box(Modifier.width(40.dp)) { if (newSpeaker) store.user(message.senderId).let { Avatar(it.name, size = 32.dp, id = it.id) } }
+            Column(Modifier.weight(1f).padding(start = if (mine) 48.dp else 0.dp, end = if (mine) 0.dp else 48.dp), Arrangement.spacedBy(4.dp), if (mine) Alignment.End else Alignment.Start) {
             // Between two people the name goes without saying, unless it is somebody else.
             if (!mine && newSpeaker && message.answer == null && (room.kind == "group" || room.members.none { it.id == message.senderId }))
-                Quiet(store.user(message.senderId).name, Modifier.padding(start = 14.dp).clearAndSetSemantics {})
+                Text(store.user(message.senderId).name, Modifier.padding(start = 14.dp).clearAndSetSemantics {}, if (LocalColors.current.theme == Theme.People) Tone.of(message.senderId).ink(LocalColors.current.dark) else LocalColors.current.run { over ?: quiet },
+                    fontWeight = if (LocalColors.current.theme == Theme.People) FontWeight.Bold else null, style = MaterialTheme.typography.bodySmall)
             if (message.card != null) CardView(message.card, room) { open(ChatDialog.Change(message.card)) }
             else if (message.answer != null) AnswerView(message, room)
             else if (message.call != null) CallBubble(message, message.call, room, mine)
@@ -344,13 +371,15 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
                     else Said(message, mine, onMenu, show)
                 }
             }
-            if (message.reactions.isNotEmpty()) Reactions(message)
+            val reacted = message.reactions.sumOf { it.who.size }
+            val hadNone = remember { reacted == 0 }
+            if (reacted > 0) Reacting(reacted, if (hadNone) 0 else reacted) { Reactions(message) }
             // It failed, or the app was closed, or this was written on another device.
             if (room.isSecretary && store.thinking == null && store.online && store.isUnanswered(message))
                 OutlinedButton({ lasting.launch { store.answer(message.clientId) } }) { Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Text("返事をもらう", Modifier.padding(start = 8.dp)) }
             extra(message)
             if (readers != null) Quiet(if (room.kind == "group") "既読 $readers" else "既読", Modifier.padding(end = 4.dp))
-        } else if (message.kind != "lost") Event(store.text(message))
+        } } else if (message.kind != "lost") Event(store.text(message))
     }
 }
 
@@ -379,10 +408,17 @@ private fun lastRead(room: Room, all: List<Message>, me: String): Pair<Long, Int
     }
 }
 
+/** With a corner that points to whoever speaks, in the theme with the strongest forms. */
+@Composable private fun bubbleShape(mine: Boolean): RoundedCornerShape = when (LocalColors.current.theme) {
+    Theme.People -> if (mine) RoundedCornerShape(20.dp, 8.dp, 20.dp, 20.dp) else RoundedCornerShape(8.dp, 20.dp, 20.dp, 20.dp)
+    Theme.Sunny -> RoundedCornerShape(22.dp)
+    else -> RoundedCornerShape(18.dp)
+}
+
 /** [quote] stands above the text, in the same bubble. */
 @Composable private fun Bubble(text: AnnotatedString, mine: Boolean, modifier: Modifier = Modifier, quote: (@Composable () -> Unit)? = null) {
     val colors = LocalColors.current
-    Column(Modifier.widthIn(max = 480.dp).clip(RoundedCornerShape(18.dp)).background(if (mine) colors.bubble else colors.received).then(modifier)
+    Column(Modifier.widthIn(max = 480.dp).clip(bubbleShape(mine)).background(if (mine) colors.bubble else colors.received).then(modifier)
         .then(if (quote != null) Modifier.width(IntrinsicSize.Max).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp) else Modifier.padding(horizontal = 14.dp, vertical = 8.dp)), Arrangement.spacedBy(6.dp)) {
         quote?.invoke()
         Text(text, if (quote != null) Modifier.padding(horizontal = 8.dp) else Modifier, color = if (mine) colors.bubbleText else MaterialTheme.colorScheme.onSurface)
@@ -474,14 +510,14 @@ private val reactions = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
                 val given = message.reactions.firstOrNull { store.me?.id in it.who }?.emoji
                 Row(Modifier.padding(horizontal = 4.dp)) {
                     for (emoji in reactions) Box(Modifier.size(48.dp).clip(CircleShape).background(if (emoji == given) LocalColors.current.accent.copy(alpha = 0.2f) else Color.Transparent)
-                        .selectable(emoji == given, role = Role.Button) { menu = false; lasting.launch { store.react(if (emoji == given) null else emoji, message) } }, Alignment.Center) {
+                        .selectable(emoji == given, role = Role.Button) { menu = false; touch.performHapticFeedback(HapticFeedbackType.Confirm); lasting.launch { store.react(if (emoji == given) null else emoji, message) } }, Alignment.Center) {
                         // As large at every text size: there is no more room.
                         Text(emoji, fontSize = with(LocalDensity.current) { 26.dp.toSp() })
                     }
                 }
                 HorizontalDivider()
             }
-            Quiet(message.createdAt.clock + if (message.again) "・あとから届きました" else "", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            Quiet(message.createdAt.clock + if (message.again) "・あとから届きました" else "", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = LocalColors.current.quiet)
             if (canPost) choice("返信", Icons.AutoMirrored.Outlined.Reply) { store.reply(message) }
             if (message.isText) choice("コピー", Icons.Outlined.ContentCopy) { copyMessage(context, message.body) }
             // It may be from another phone, or from before this one.
@@ -590,7 +626,7 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
         } }
         val error = MaterialTheme.colorScheme.error
         if (item.held) Box {
-            TextButton({ menu = true }, colors = ButtonDefaults.textButtonColors(contentColor = error)) { Icon(Icons.Default.Error, null, Modifier.size(18.dp)); Text("未送信", Modifier.padding(start = 6.dp)) }
+            TextButton({ menu = true }, colors = ButtonDefaults.textButtonColors(contentColor = LocalColors.current.over ?: error)) { Icon(Icons.Default.Error, null, Modifier.size(18.dp)); Text("未送信", Modifier.padding(start = 6.dp)) }
             DropdownMenu(menu, { menu = false }) {
                 MenuChoice("もう一度送信", Icons.Default.Refresh) { menu = false; store.retry(item) }
                 MenuChoice("削除", Icons.Outlined.Delete, error) { menu = false; store.discard(item) }
@@ -607,6 +643,7 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     val text = store.drafts[room.id] ?: ""
     // With the place of the cursor, which goes to the end when the text comes from elsewhere.
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val touch = LocalHapticFeedback.current
     val tellsTyping = !room.isSecretary && room.members.none { it.isBot }
     var menu by remember { mutableStateOf(false) }
     var stickers by remember { mutableStateOf(false) }
@@ -625,14 +662,14 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
     LaunchedEffect(replying?.id) { if (replying != null && replying.id != before[0]) focus.requestFocus(); before[0] = replying?.id }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.Bottom) {
         if (open != null) Box(Modifier.padding(bottom = 4.dp)) {
-            IconButton({ menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.Add, "追加") }
+            IconButton({ menu = true }, Modifier.size(48.dp)) { Icon(Icons.Default.Add, "追加", tint = if (colors.sky != null) Color.White else LocalContentColor.current) }
             DropdownMenu(menu, { menu = false }) {
                 @Composable fun choice(text: String, icon: ImageVector, what: ChatDialog) = MenuChoice(text, icon) { menu = false; open(what) }
                 MenuChoice("写真", Icons.Outlined.Image) { menu = false; picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                 choice("投票", Icons.Outlined.Poll, ChatDialog.NewPoll(""))
                 choice("予定", Icons.Outlined.CalendarMonth, ChatDialog.NewPlan(""))
                 HorizontalDivider()
-                Quiet("AI", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                Quiet("AI", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = colors.quiet)
                 choice("返信の案", Icons.AutoMirrored.Outlined.Chat, ChatDialog.Assist(Store.Assist.Replies))
                 choice("会話の要約", Icons.AutoMirrored.Outlined.Notes, ChatDialog.Assist(Store.Assist.Summary))
             }
@@ -653,8 +690,8 @@ private fun linked(text: String, style: SpanStyle, open: (String) -> Unit): Anno
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
         }
         // What is there now: a second tap may come before the field is seen to be empty.
-        FilledIconButton({ store.drafts[room.id].orEmpty().trim().let { if (it.isNotEmpty()) store.say(it, room.id) } }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = text.isNotBlank(),
-            colors = IconButtonDefaults.filledIconButtonColors(colors.fill, Color.White)) { Icon(Icons.AutoMirrored.Filled.Send, "送信") }
+        FilledIconButton({ store.drafts[room.id].orEmpty().trim().let { if (it.isNotEmpty()) { touch.performHapticFeedback(HapticFeedbackType.Confirm); store.say(it, room.id) } } }, Modifier.padding(bottom = 4.dp).size(48.dp), enabled = text.isNotBlank(),
+            colors = IconButtonDefaults.filledIconButtonColors(colors.fill, Color.White, if (colors.sky != null) Color.White.copy(alpha = 0.25f) else Color.Unspecified, if (colors.sky != null) Color.White.copy(alpha = 0.7f) else Color.Unspecified)) { Icon(Icons.AutoMirrored.Filled.Send, "送信") }
     }
 }
 

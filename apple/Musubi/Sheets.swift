@@ -58,7 +58,7 @@ struct FriendPicker: View {
                 get: { picked.contains(friend.id) },
                 set: { if $0 { picked.insert(friend.id) } else { picked.remove(friend.id) } })) {
                 HStack(spacing: 12) {
-                    Avatar(name: friend.name)
+                    Avatar(name: friend.name, id: friend.id)
                     Text(friend.name)
                 }
             }
@@ -148,7 +148,7 @@ struct ReportView: View {
 struct AccountView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(Theme.key) private var theme = Theme.blue
+    @AppStorage(Theme.key) private var theme = Theme.people
     @State private var removing: User?
     @State private var problem: String?
 
@@ -184,16 +184,18 @@ struct AccountView: View {
                     NavigationLink { LoginsView() } label: { Label("ログイン方法", systemImage: "key") }
                     NavigationLink { BotsView() } label: { Label("ボット", systemImage: "terminal") }
                 }
-                Section("色") {
-                    Picker("色", selection: $theme) {
+                Section {
+                    Picker("テーマ", selection: $theme) {
                         ForEach(Theme.allCases) { choice in
-                            Label { Text(choice.name) } icon: {
-                                Image(systemName: "circle.fill").foregroundStyle(choice.bubble)
+                            HStack {
+                                Text(choice.name)
+                                Spacer()
+                                ThemeSample(theme: choice)
                             }
                         }
                     }
                     .pickerStyle(.inline).labelsHidden()
-                }
+                } header: { Text("テーマ") } footer: { Text("この端末での設定です。") }
                 if store.stickerAiAllowed {
                     Section {
                         Toggle("AI でスタンプを作る", isOn: .init(get: { store.stickerAiAllowed }, set: { store.stickerAiAllowed = $0 }))
@@ -217,6 +219,7 @@ struct AccountView: View {
                 Section { NavigationLink("ライセンス") { LicensesView() } }
             }
             .formStyle(.grouped)
+            .themedForm(Look(theme))
             .navigationTitle("アカウント")
             .inlineTitle()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } } }

@@ -661,11 +661,11 @@ private enum class AccountPart { Devices, Logins, Delete, Licenses }
             Act("スマホを替える・なくした", Icons.Default.PhoneAndroid, leads = true) { part = AccountPart.Devices }
             Act("ログイン方法", Icons.Default.Key, leads = true) { part = AccountPart.Logins }
         }
-        Part("色") {
+        Part("テーマ", "この端末での設定です。") {
             Column(Modifier.selectableGroup()) {
                 val dark = androidx.compose.foundation.isSystemInDarkTheme()
                 for (theme in Theme.entries) Line(theme.label, modifier = Modifier.selectable(theme == Theme.chosen, role = Role.RadioButton) { Theme.choose(theme) },
-                    start = { RadioButton(theme == Theme.chosen, null) }, end = { Box(Modifier.size(24.dp).background(theme.bubble(dark), CircleShape)) })
+                    start = { RadioButton(theme == Theme.chosen, null) }, end = { ThemeSample(theme, dark) })
             }
         }
         NoticePart()

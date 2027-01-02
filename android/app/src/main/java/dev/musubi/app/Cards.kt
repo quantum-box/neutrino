@@ -272,7 +272,7 @@ private fun canAskToRemind(): Boolean {
     // Whoever only received plans was never asked.
     val isEmpty = days.isEmpty() && store.tasks.none { it.dueAt != null }
     Column(Modifier.fillMaxSize()) {
-        TopAppBar({ Text(if (store.online) "予定" else "接続中…") })
+        TopAppBar({ Text(if (store.online) "予定" else "接続中…") }, colors = barColors())
         if (!store.loaded) Waiting()
         else if (days.isEmpty() && tasks.isEmpty()) ChatEmptyNotice(Icons.Outlined.CalendarMonth, "予定はありません", "トークで決めた予定と、秘書に頼んだ用事が、ここに表示されます。")
         else LazyColumn(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {

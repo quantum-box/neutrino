@@ -17,6 +17,7 @@ struct ChatView: View {
     @State private var chosen: [PhotosPickerItem] = []
     @State private var opened: Message?
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var isAtEnd = true
     /// Where to go next.
     @State private var target: Target?
     @State private var unsending: Message?
@@ -27,6 +28,9 @@ struct ChatView: View {
     @State private var readBefore: Int64?
     @State private var hasLooked = false
     @FocusState private var focused: Bool
+    @State private var arrivals = Arrivals()
+    /// How often something was sent or reacted to, which the phone answers with a tap.
+    @State private var taps = 0
 
     private struct Target: Equatable { let id: String, anchor: UnitPoint, asked = UUID() }
 
@@ -65,30 +69,38 @@ struct ChatView: View {
                         .padding(.top, 40)
                 }
                 if store.hasEarlier.contains(room.id) {
-                    Button("以前のメッセージを表示") { store.showEarlier(room.id) }.padding()
+                    Button("以前のメッセージを表示") { store.showEarlier(room.id) }.padding().tint(theme.sky?.ink ?? theme.accent)
                 }
                 let lastRead = lastRead
                 // A row may be drawn once more after its chat was emptied, so it keeps what it needs.
                 let messages = messages
+                let _ = arrivals.look(at: store.messages[room.id], waiting: store.outgoing.filter { $0.roomId == room.id }, isCaughtUp: store.isCaughtUp)
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                    row(message, after: index > 0 ? messages[index - 1] : nil, showsRead: message.seq == lastRead)
+                    Arriving(began: arrivals.of(message, me: me), mine: message.senderId == me && message.answer == nil) {
+                        row(message, after: index > 0 ? messages[index - 1] : nil, showsRead: message.seq == lastRead)
+                    }
                 }
-                ForEach(store.outgoing.filter { $0.roomId == room.id }) { pending($0) }
+                ForEach(store.outgoing.filter { $0.roomId == room.id }) { item in
+                    Arriving(began: arrivals.of(item), mine: true) { pending(item) }
+                }
                 ForEach(store.photos.filter { $0.roomId == room.id }) { SendingPhotoBubble(item: $0) }
                 if let who = store.typing[room.id]?.user {
                     Text("\(store.user(who).name)さんが入力中…")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(theme.quiet)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
                 }
                 if room.isSecretary, store.thinking != nil {
-                    Text("考えています…").font(.footnote).foregroundStyle(.secondary)
+                    Text("考えています…").font(.footnote).foregroundStyle(theme.quiet)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
+            .foregroundStyle(theme.ink, theme.quiet)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .defaultScrollAnchor(.bottom)
         .scrollPosition($position)
+        .onScrollGeometryChange(for: Bool.self) { $0.bounds.maxY - $0.contentInsets.bottom > $0.contentSize.height - 20 } action: { isAtEnd = $1 }
         // Rows of different heights and a long draft leave the anchor short of the end.
         .task {
             readBefore = store.room(room.id)?.reads[me] ?? 0
@@ -97,6 +109,13 @@ struct ChatView: View {
             lookForNew()
             // Both at once would end at the bottom.
             if target == nil { position.scrollTo(edge: .bottom) }
+            // While the page still slides in, now and then that is lost.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !isAtEnd, target == nil, !position.isPositionedByUser, !Task.isCancelled, let last = messages.last else { return }
+            target = Target(id: last.id, anchor: .bottom)
+            // Only from the edge itself does it go along with what comes next.
+            try? await Task.sleep(for: .milliseconds(100))
+            if !position.isPositionedByUser, !Task.isCancelled { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: store.jump) { jump() }
         .onChange(of: messages.last?.seq) { lookForNew() }
@@ -121,15 +140,24 @@ struct ChatView: View {
         .toolbar(width == .compact && !room.isSecretary ? .hidden : .automatic, for: .tabBar)
         #endif
         .bottomBar {
-            if let stop = store.stop(in: room) { StopNotice(room: room, stop: stop) } else {
-                VStack(spacing: 0) {
-                    if bot != nil {
-                        Text("人ではなくボットです。ここに書いたことは、ボットを動かしている人が読めます。")
-                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            .padding(.horizontal, 16).padding(.top, 8)
-                    }
-                    composer
+            VStack(spacing: 0) {
+                // A light in the window while somebody is there, and after they spoke last. Makes way for the keyboard.
+                if let sky = theme.sky, !focused {
+                    Town(lit: [store.typing[room.id] != nil || room.lastMessage.map { $0.senderId != me } == true], time: sky).frame(height: 64)
                 }
+                Group {
+                    if let stop = store.stop(in: room) { StopNotice(room: room, stop: stop) } else {
+                        VStack(spacing: 0) {
+                            if bot != nil {
+                                Text("人ではなくボットです。ここに書いたことは、ボットを動かしている人が読めます。")
+                                    .font(.footnote).foregroundStyle(theme.sky == nil ? theme.quiet : .white).multilineTextAlignment(.center)
+                                    .padding(.horizontal, 16).padding(.top, 8)
+                            }
+                            composer
+                        }
+                    }
+                }
+                .background { if let sky = theme.sky { sky.near.ignoresSafeArea(edges: .bottom) } }
             }
         }
     }
@@ -253,12 +281,12 @@ struct ChatView: View {
         return VStack(spacing: 4) {
             if pause {
                 Text("\(Text(message.date.day).bold()) \(message.date.clock)")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 10)
+                    .font(.footnote).foregroundStyle(theme.quiet).padding(.vertical, 10)
             }
             if message.seq == firstNew {
                 HStack(spacing: 12) {
                     VStack { Divider() }
-                    Text("ここから未読").font(.caption.weight(.medium)).foregroundStyle(theme.accent).fixedSize()
+                    Text("ここから未読").font(.caption.weight(.medium)).foregroundStyle(theme.sky == nil ? theme.accent : theme.quiet).fixedSize()
                     VStack { Divider() }
                 }
                 .padding(.vertical, 8)
@@ -266,9 +294,15 @@ struct ChatView: View {
             }
             if message.missing > 0 { event("この前に、届かなかったメッセージが\(message.missing)件あります") }
             if message.isSaid {
-                said(message, mine: mine, newSpeaker: newSpeaker, showsRead: showsRead)
-                    .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-                    .padding(mine ? .leading : .trailing, 48)
+                HStack(alignment: .top, spacing: 8) {
+                    // In a group, whose words these are.
+                    if !mine, room.kind == "group", message.answer == nil {
+                        Group { if newSpeaker { Avatar(name: store.user(message.senderId).name, id: message.senderId, base: 32) } else { Color.clear } }.frame(width: 32, height: newSpeaker ? 32 : 1)
+                    }
+                    said(message, mine: mine, newSpeaker: newSpeaker, showsRead: showsRead)
+                        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+                }
+                .padding(mine ? .leading : .trailing, 48)
             } else if message.kind != "lost" {
                 event(store.text(of: message, in: room))
             }
@@ -279,27 +313,29 @@ struct ChatView: View {
 
     /// Something that happened, rather than something said.
     private func event(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.vertical, 6)
+        Text(text).font(.footnote).foregroundStyle(theme.quiet).multilineTextAlignment(.center).padding(.vertical, 6)
     }
 
     private func said(_ message: Message, mine: Bool, newSpeaker: Bool, showsRead: Bool) -> some View {
-        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+        // Also when there is none yet, so that the first can be seen to come.
+        let reacted = arrivals.ofReaction(to: message)
+        return VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
             // Between two people the name goes without saying, unless it is somebody else.
             if !mine, newSpeaker, room.kind == "group" || !room.members.contains(where: { $0.id == message.senderId }) {
                 Text(store.user(message.senderId).name)
-                    .font(.footnote).foregroundStyle(.secondary).padding(.leading, 14)
+                    .font(theme.theme == .people ? .footnote.bold() : .footnote).foregroundStyle(theme.theme == .people ? Tone(of: message.senderId).ink : theme.quiet).padding(.leading, 14)
                     .accessibilityHidden(true)
             }
             content(message, mine: mine).frame(maxWidth: 480, alignment: mine ? .trailing : .leading)
                 .modifier(Answerable(canPost: canPost && (message.isText || message.photo != nil || message.sticker != nil), mine: mine) { store.replying[room.id] = message })
-            if !message.reactions.isEmpty { Reactions(message: message, me: me) }
+            if !message.reactions.isEmpty { Reacting(began: reacted) { Reactions(message: message, me: me) } }
             if room.isSecretary, store.thinking == nil, store.online, store.isUnanswered(message) {
                 // It failed, or the app was closed, or this was written on another device.
                 Button("返事をもらう", systemImage: "arrow.clockwise") { Task { await store.answer(message.clientId) } }.buttonStyle(.bordered)
             }
             if showsRead {
                 Text(room.kind == "group" ? "既読 \(readers(of: message))" : "既読")
-                    .font(.caption).foregroundStyle(.secondary).padding(.trailing, 4)
+                    .font(.caption).foregroundStyle(theme.quiet).padding(.trailing, 4)
             }
         }
     }
@@ -352,7 +388,7 @@ struct ChatView: View {
             let given = message.reactions.first { $0.who.contains(me) }?.emoji
             ControlGroup {
                 ForEach(Emoji.all, id: \.self) { emoji in
-                    Button { Task { await store.react(emoji == given ? nil : emoji, to: message) } } label: {
+                    Button { taps += 1; Task { await store.react(emoji == given ? nil : emoji, to: message) } } label: {
                         Label { Text(emoji) } icon: { Emoji.image(emoji, chosen: emoji == given) }
                     }
                     .accessibilityAddTraits(emoji == given ? .isSelected : [])
@@ -396,14 +432,14 @@ struct ChatView: View {
                     Button("もう一度送信", systemImage: "arrow.clockwise") { store.retry(item) }
                     Button("削除", systemImage: "trash", role: .destructive) { store.discard(item) }
                 } label: {
-                    Label("未送信", systemImage: "exclamationmark.circle.fill").font(.footnote).foregroundStyle(.red)
+                    Label("未送信", systemImage: "exclamationmark.circle.fill").font(.footnote).foregroundStyle(theme.sky?.ink ?? .red)
                         .frame(minHeight: 32)
                 }
                 .buttonStyle(.plain).fixedSize()
             } else if !store.online {
-                Text(item.isOld ? "時間がたったので、自動では送りません" : "つながったら送ります").font(.footnote).foregroundStyle(.secondary)
+                Text(item.isOld ? "時間がたったので、自動では送りません" : "つながったら送ります").font(.footnote).foregroundStyle(theme.quiet)
             } else if let why = store.waitingFor[room.id] {
-                Text(why).font(.footnote).foregroundStyle(.secondary)
+                Text(why).font(.footnote).foregroundStyle(theme.quiet)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -506,6 +542,7 @@ struct ChatView: View {
     private func send() {
         let body = trimmed
         guard !body.isEmpty else { return }
+        taps += 1
         store.say(body, to: room.id)
     }
 
@@ -611,7 +648,7 @@ private struct QuotePicture: View {
                 }
         } else if let photo = about?.photo {
             // It keeps its place while the photo loads.
-            Color.received
+            Rectangle().fill(.received)
                 .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
                 .frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
                 .task(id: "\(photo.file):\(store.online)") {
@@ -682,7 +719,7 @@ private struct Answerable: ViewModifier {
         return Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 15))
             .foregroundStyle(isEnough ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
             .frame(width: 36, height: 36)
-            .background(isEnough ? theme.fill : .received, in: .circle)
+            .background(isEnough ? theme.fill : theme.received, in: .circle)
             .scaleEffect(0.6 + 0.4 * part).opacity(part).accessibilityHidden(true)
     }
 }
@@ -739,10 +776,10 @@ private struct Reactions: View {
                         if given.who.count > 1 { Text("\(given.who.count)").font(.footnote.weight(.medium)) }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(given.who.contains(me) ? AnyShapeStyle(theme.accent.opacity(0.2)) : AnyShapeStyle(Color.received), in: .capsule)
+                    .background(given.who.contains(me) ? AnyShapeStyle(theme.accent.opacity(0.2)) : AnyShapeStyle(.received), in: .capsule)
                 }
             }
-            .font(.subheadline)
+            .font(.subheadline).foregroundStyle(theme.cardInk)
         }
         .buttonStyle(.plain).fixedSize()
         .popover(isPresented: $showsWho) {
@@ -768,11 +805,12 @@ private struct Bubble: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, hasQuote ? 6 : 14).padding(.top, hasQuote ? 6 : 8).padding(.bottom, 8)
-            .foregroundStyle(mine ? theme.bubbleText : .primary)
+            .font(theme.font(.body)).lineSpacing(theme.lineSpacing)
+            .foregroundStyle(mine ? theme.bubbleText : theme.cardInk)
             .tint(mine ? theme.bubbleLink : theme.accent)
-            .background(mine ? theme.bubble : .received, in: .rect(cornerRadius: 18))
+            .background(mine ? theme.bubble : theme.received, in: theme.bubbleShape(mine: mine))
             #if os(iOS)
-            .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
+            .contentShape(.contextMenuPreview, theme.bubbleShape(mine: mine))
             #endif
     }
 }
@@ -787,10 +825,6 @@ private struct Floating<S: Shape>: ViewModifier {
             content.background(.regularMaterial, in: shape).overlay { shape.stroke(.quaternary) }
         }
     }
-}
-
-extension Color {
-    static let received = Color("Received")
 }
 
 private extension String {
@@ -949,5 +983,21 @@ private struct StopNotice: View {
         if case .person(let user, _) = asked, user.isBot { return "「\(user.name)」という名前で使いますか？" }
         if case .person(let user, _) = asked { return "\(user.name)さん本人と話して確かめましたか？" }
         return ""
+    }
+}
+
+/// What a chat looks like: in the colour of whoever it is with, or under the sky.
+struct InRoom: ViewModifier {
+    @Environment(Store.self) private var store
+    @Environment(\.theme) private var theme
+    let room: Room
+
+    func body(content: Content) -> some View {
+        if theme.theme == .windows { WithDaytime { dressed(content, $0) } } else { dressed(content, .day) }
+    }
+
+    private func dressed(_ content: Content, _ time: Daytime) -> some View {
+        let look = theme.inside(room, me: store.me?.id ?? "", time: time)
+        return content.themed(look).environment(\.theme, look).tint(look.accent)
     }
 }

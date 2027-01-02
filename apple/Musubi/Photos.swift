@@ -143,7 +143,7 @@ struct PhotoBubble: View {
     var body: some View {
         Button { if problem { tries += 1 } else { open() } } label: {
             ZStack {
-                Color.received
+                Rectangle().fill(.received)
                 if let image {
                     Image(decorative: image, scale: 1).resizable().scaledToFill()
                 } else if problem {
@@ -173,6 +173,7 @@ struct PhotoBubble: View {
 
 /// Mine, not out yet.
 struct SendingPhotoBubble: View {
+    @Environment(\.theme) private var theme
     @Environment(Store.self) private var store
     let item: SendingPhoto
     @State private var image: CGImage?
@@ -182,7 +183,7 @@ struct SendingPhotoBubble: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             ZStack {
-                if !isSticker { Color.received }
+                if !isSticker { Rectangle().fill(.received) }
                 if let image { Image(decorative: image, scale: 1).resizable().scaledToFill().opacity(0.6) }
                 if !item.held { ProgressView() }
             }
@@ -194,7 +195,7 @@ struct SendingPhotoBubble: View {
                     Button("もう一度送信", systemImage: "arrow.clockwise") { store.retry(item) }
                     Button("削除", systemImage: "trash", role: .destructive) { store.discard(item) }
                 } label: {
-                    Label("未送信", systemImage: "exclamationmark.circle.fill").font(.footnote).foregroundStyle(.red).frame(minHeight: 32)
+                    Label("未送信", systemImage: "exclamationmark.circle.fill").font(.footnote).foregroundStyle(theme.sky?.ink ?? .red).frame(minHeight: 32)
                 }
                 .buttonStyle(.plain).fixedSize()
             }
