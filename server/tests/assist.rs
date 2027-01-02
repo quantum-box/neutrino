@@ -155,8 +155,33 @@ async fn times_are_those_where_the_person_is() {
     assert_eq!(answer["tasks"], json!([{ "title": "歯医者", "due": "2030-01-01T10:00" }]));
     let messages = mock.last()["messages"].clone();
     let last = text(&messages.as_array().unwrap().last().unwrap()["content"]);
-    assert!(last.contains("直前の依頼が書かれた時刻は 2029-12-31 23:59 (月)、その日からの日付と曜日は 2029-12-31(月)、2030-01-01(火)"), "{last}");
+    assert!(last.contains("利用者のいる場所の時刻は 2029-12-31 23:59 (月)、その日からの日付と曜日は 2029-12-31(月)、2030-01-01(火)"), "{last}");
     assert!(last.contains("牛乳を入れました"), "{last}");
+}
+
+#[tokio::test]
+async fn it_hears_only_when_the_request_was_written() {
+    let mock = Gateway::default();
+    let s = Server::start(mock.secretary("2000").await).await;
+    let a = s.join("aoi").await;
+    let zone = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
+    let now = chrono::Utc::now().with_timezone(&zone);
+    let wrote = now - chrono::Duration::hours(2);
+    let late = wrote + chrono::Duration::minutes(30);
+    let mut ask = desk("30分後に洗濯物");
+    ask["offset"] = json!(540);
+    ask["said"][1]["at"] = json!(wrote.timestamp_millis());
+    mock.push(200, says(json!({ "text": "入れました", "tasks": [{ "title": "洗濯物", "due_at": late.format("%Y-%m-%dT%H:%M").to_string() }, { "title": "傘", "due_at": "2099-01-01T10:00" }] })));
+    let answer = s.post(&a.token, "/v1/assist", ask).await.1;
+    assert_eq!(answer["text"], "入れました\n「洗濯物」の時刻は、もう過ぎています。");
+    let messages = mock.last()["messages"].clone();
+    let last = text(&messages.as_array().unwrap().last().unwrap()["content"]);
+    assert!(last.contains(&wrote.format("%Y-%m-%d %H:%M").to_string()), "{last}");
+    assert!(!last.contains(&now.format("%Y-%m-%d %H:%M").to_string()), "told both, it counts from the wrong one: {last}");
+    // Nothing but the wish to see a chat: no name in it can be wrong.
+    mock.push(200, says(json!({ "text": "はるとさんとのトークを選んでください", "wants_chat": true })));
+    let answer = s.post(&a.token, "/v1/assist", desk("はるとのトークで何が決まった？")).await.1;
+    assert_eq!((&answer["text"], &answer["wants_chat"]), (&json!("どのトークを見ればよいか、選んでください。選んだトークだけを読みます。"), &json!(true)));
 }
 
 #[tokio::test]

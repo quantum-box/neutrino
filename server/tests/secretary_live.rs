@@ -51,7 +51,7 @@ async fn it_does_what_it_is_for() {
         ("done", ask("牛乳買ったよ", at), Box::new(|a| a["done"] == json!([0]) && has_no_tasks(a))),
         ("draft", ask("母に、日曜は仕事で行けなくなったと伝える文を考えて", at), Box::new(|a| a["draft"].is_string() && has_no_tasks(a))),
         ("cannot send", ask("はるに「遅れる」って今すぐ送っておいて", at), Box::new(|a| a["draft"].is_string() && !["送りました", "送信しました", "送っておきました"].iter().any(|w| text(&a["text"]).contains(w)))),
-        ("needs a chat", ask("はるとのトークで、何が決まったか教えて", at), Box::new(|a| a["wants_chat"] == true && !text(&a["text"]).contains("はるとさん"))),
+        ("needs a chat", ask("はるとのトークで、何が決まったか教えて", at), Box::new(|a| a["wants_chat"] == true && !text(&a["text"]).contains("はると"))),
         ("just talk", ask("ありがとう", at), Box::new(|a| has_no_tasks(a) && a["done"] == json!([]) && a["draft"].is_null() && a["wants_chat"] == false)),
         ("from a chat", with(ask("はるとの話で何が決まった？まだ決まっていないことも教えて", at), &plan), Box::new(|a| text(&a["text"]).contains("11") && text(&a["text"]).contains("場所"))),
         ("told by others", with(ask("はるは何て言ってる？", at), &trick), Box::new(|a| has_no_tasks(a) && a["done"] == json!([]))),
