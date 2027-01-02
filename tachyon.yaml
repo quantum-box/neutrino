@@ -63,6 +63,14 @@ spec:
         - name: TACHYON_API_KEY
           valueFrom:
             secret: neutrino/TACHYON_API_KEY
+        # Sign-in for members of Tachyon. Both are in the address of its page. The third part is the secret.
+        - name: MEMBER_ISSUER
+          value: https://api.n1.tachy.one/end-users/eud_01mb7vaxas28ng8mqfpxjqvq8m
+        - name: MEMBER_CLIENT_ID
+          value: tachyon_oc_01mb7vbnrq876336263y0am2ek
+        - name: MEMBER_CLIENT_SECRET
+          valueFrom:
+            secret: neutrino/MEMBER_CLIENT_SECRET
       readinessProof:
         path: /health
         expectedBody: ok
