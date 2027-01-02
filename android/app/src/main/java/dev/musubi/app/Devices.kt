@@ -788,7 +788,7 @@ private enum class AccountPart { Devices, Logins, Delete, Licenses }
         val isMember = store.keys?.tachyon == true
         if (isMember || (store.keys?.leavesAt ?: 0L) == 0L) {
             Part(footer = (if (isMember) "TACHYON の画面を開きます。そこで退会すると、このアカウントもすぐに削除します。取り消せません。同じ画面の「すべての端末からログアウト」は、このアプリには効きません。端末は「スマホを替える・なくした」から外せます。" else "7日後に削除します。それまでは、どの端末からでも取り消せます。") +
-                "\n\n名前、ID、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + if (store.bots.isEmpty()) "" else "\n\nボットも止まり、元には戻せません。") {
+                "\n\n名前、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。ID は、なりすましを見つけるための記録に残ります。友だちが受け取ったメッセージは、友だちの端末に残ります。" + if (store.bots.isEmpty()) "" else "\n\nボットも止まり、元には戻せません。") {
                 Act("アカウントを削除", isDangerous = true, enabled = !work.busy) {
                     if (isMember) work.run { if (confirmOwner("アカウントを削除します")) Member.openAccount(store.token) } else asking = true
                 }
