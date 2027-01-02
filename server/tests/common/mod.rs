@@ -54,6 +54,7 @@ impl Server {
         let dir = tempfile::tempdir().unwrap();
         let mut push = Push::new(way);
         push.wait = std::time::Duration::from_millis(400);
+        push.wait_for_call = std::time::Duration::from_millis(700);
         let state = State::open(dir.path().join("server.db").to_str().unwrap(), ai, Sms::Memory(Mutex::new(HashMap::new())), signer.into_iter().collect(), push).await.unwrap().with_files(Files::Memory(Mutex::default()));
         let state = match member {
             Some(member) => state.with_member(member),

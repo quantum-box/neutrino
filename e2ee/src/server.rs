@@ -43,6 +43,9 @@ pub struct Outgoing<'a> {
     pub info: Option<&'a [u8]>,
     /// Whether to ring the phones. Visible to the server.
     pub notify: bool,
+    /// The number of a call that begins with this. Visible to the server, as with everything else
+    /// that the devices tell each other about the call.
+    pub call: Option<&'a str>,
 }
 
 /// What a device needs from the delivery service. The tests use the stand-in below; the app speaks

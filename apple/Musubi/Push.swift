@@ -29,7 +29,14 @@ final class Push: NSObject, UIApplicationDelegate {
         #endif
         // Signed out while this waited.
         guard isWanted(), let token, let key = try? Keychain.noteKey(create: true) else { return }
-        let _: Empty? = try? await API.call("PUT", "/v1/push", token: session, body: ["token": token, "key": key.map { String(format: "%02x", $0) }.joined()])
+        var body = ["token": token, "key": key.map { String(format: "%02x", $0) }.joined()]
+        body["calls"] = PhoneCalls.shared.token
+        let _: Empty? = try? await API.call("PUT", "/v1/push", token: session, body: body)
+    }
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        PhoneCalls.shared.begin()
+        return true
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {

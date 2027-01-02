@@ -1,5 +1,30 @@
 import AVFoundation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+/// Connected while the app is on screen, and for as long as a call needs it.
+@MainActor
+enum Connection {
+    enum Reason { case screen, call }
+    private static var reasons: Set<Reason> = []
+    private static var job: Task<Void, Never>?
+
+    static func want(_ reason: Reason, _ yes: Bool, _ store: Store?) {
+        if yes { reasons.insert(reason) } else { reasons.remove(reason) }
+        guard !reasons.isEmpty else {
+            job?.cancel()
+            return job = nil
+        }
+        guard job == nil, let store else { return }
+        job = Task {
+            await store.stayConnected()
+            // Signed out. Whoever signs in next asks again.
+            if !Task.isCancelled { job = nil }
+        }
+    }
+}
 
 /// The call of this device. The library decides who rings and when it is over, the same as on
 /// Android: see calls.rs. This does what it says.
@@ -47,7 +72,14 @@ final class Calls {
     /// Whether they want to be seen, also while another app is in front and the camera is off.
     @ObservationIgnored private var wantsCamera = false
     /// The app is on screen.
-    @ObservationIgnored var isVisible = true { didSet { if isVisible != oldValue { follow() } } }
+    @ObservationIgnored var isVisible = true {
+        didSet {
+            guard isVisible != oldValue else { return }
+            follow()
+            // There may have been no window to show it in.
+            show()
+        }
+    }
 
     // MARK: What the person does
 
@@ -68,24 +100,35 @@ final class Calls {
         tell(Event(is: "place", room: room.id, video: video))
     }
 
-    func accept() async {
-        guard let ringing = now, ringing.phase == .ringing, await mayTalk(video: ringing.video), now?.call == ringing.call else { return }
+    /// False if nobody can talk here.
+    @discardableResult func accept() async -> Bool {
+        guard let ringing = now, ringing.phase == .ringing, await mayTalk(video: ringing.video), now?.call == ringing.call else { return false }
         askServers()
         tell(Event(is: "accept"))
+        return true
     }
 
     private func mayTalk(video: Bool) async -> Bool {
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        // Nobody would see the question while the app is behind another one.
+        guard await allows(.audio) else {
             store?.error = "通話には、マイクの許可が必要です。設定アプリで、このアプリにマイクを許可してください。"
             return false
         }
-        wantsCamera = video ? await AVCaptureDevice.requestAccess(for: .video) : false
+        wantsCamera = video ? await allows(.video) : false
         return true
+    }
+    private func allows(_ what: AVMediaType) async -> Bool {
+        isVisible ? await AVCaptureDevice.requestAccess(for: what) : AVCaptureDevice.authorizationStatus(for: what) == .authorized
     }
 
     /// Declines, gives up or ends.
     func hang() { if now != nil { tell(Event(is: "hang")) } }
-    func mute(_ yes: Bool) { tell(Event(is: "mute", on: yes)) }
+    func mute(_ yes: Bool) {
+        #if os(iOS)
+        if let now, PhoneCalls.shared.has(now.call) { return PhoneCalls.shared.mute(yes) }
+        #endif
+        tell(Event(is: "mute", on: yes))
+    }
     func camera(_ yes: Bool) async {
         if yes, await !AVCaptureDevice.requestAccess(for: .video) {
             store?.error = "カメラを使うには、設定アプリで、このアプリにカメラを許可してください。"
@@ -106,7 +149,12 @@ final class Calls {
     func heard(_ call: String, _ bytes: String) { tell(Event(is: "heard", call: call, bytes: bytes)) }
 
     /// Signed out, or this account cannot be read any more.
-    func reset() { tell(Event(is: "reset")) }
+    func reset() {
+        tell(Event(is: "reset"))
+        #if os(iOS)
+        PhoneCalls.shared.reset()
+        #endif
+    }
 
     // MARK: What the library makes of it
 
@@ -116,6 +164,12 @@ final class Calls {
         view = answer.view
         for act in answer.acts { perform(act) }
         if let now, now.call != before.now?.call, !now.outgoing { (isSmall, wantsCamera) = (false, false) }
+        #if os(iOS)
+        if let old = before.now, old.call != now?.call { PhoneCalls.shared.ended(old, view.ended?.call == old.call ? view.ended?.how : nil) }
+        if let now, !now.outgoing, now.call != before.now?.call { PhoneCalls.shared.rings(now) }
+        if let now { PhoneCalls.shared.goes(now) }
+        #endif
+        keepConnected()
         if view.busy, ticking == nil {
             ticking = Task { [weak self] in
                 while let self, self.view.busy {
@@ -126,7 +180,7 @@ final class Calls {
             }
         }
         follow()
-        if (now == nil) != (before.now == nil) || (view.ended == nil) != (before.ended == nil) || now?.call != before.now?.call { show() }
+        if (now == nil) != (before.now == nil) || (view.ended == nil) != (before.ended == nil) || now?.call != before.now?.call || now?.phase != before.now?.phase { show() }
     }
 
     /// Keeps microphone, camera and loudspeaker at what is agreed on.
@@ -136,12 +190,49 @@ final class Calls {
         if now.phase != .ringing, now.camera != camera { return tell(Event(is: "camera", on: camera)) }
         if now.phase == .ringing { sound.leave() }
         link?.use(microphone: !now.muted, camera: now.camera)
-        sound.play(now.phase == .ringing ? .ring : now.phase == .calling && now.reached ? .waiting : nil)
+        sound.play(now.phase == .ringing ? (isQuiet(now) ? nil : .ring) : now.phase == .calling && now.reached ? .waiting : nil)
         sound.isNear(now.phase != .ringing && !now.camera && !now.theirCamera && !sound.isSpeaker)
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = now.camera || now.theirCamera && now.phase == .talking
         #endif
     }
+
+    /// The system rings by itself.
+    private func isQuiet(_ now: Shown) -> Bool {
+        #if os(iOS)
+        PhoneCalls.shared.has(now.call) || PhoneCalls.shared.isQuiet(now.call)
+        #else
+        false
+        #endif
+    }
+
+    /// The system does not ring for it after all.
+    func renew() {
+        follow()
+        show()
+    }
+
+    /// Also while the app is closed.
+    func keepConnected() {
+        #if os(iOS)
+        let isNeeded = view.busy || PhoneCalls.shared.isWaiting
+        // Otherwise the system stops the app after a few seconds, before a word has arrived.
+        if isNeeded, time == .invalid {
+            time = UIApplication.shared.beginBackgroundTask { [weak self] in MainActor.assumeIsolated { self?.timeIsUp() } }
+        } else if !isNeeded { timeIsUp() }
+        Connection.want(.call, isNeeded, store ?? Store.current)
+        #else
+        Connection.want(.call, view.busy, store)
+        #endif
+    }
+    #if os(iOS)
+    @ObservationIgnored private var time = UIBackgroundTaskIdentifier.invalid
+    private func timeIsUp() {
+        guard time != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(time)
+        time = .invalid
+    }
+    #endif
 
     private func show() {
         #if os(iOS)
@@ -149,7 +240,12 @@ final class Calls {
         CallWindow.show(isShown)
         #endif
     }
-    var isShown: Bool { (now != nil || view.ended != nil) && !isSmall }
+    var isShown: Bool {
+        #if os(iOS)
+        if let call = now?.call ?? view.ended?.call, PhoneCalls.shared.hides(call) { return false }
+        #endif
+        return (now != nil || view.ended != nil) && !isSmall
+    }
 
     private func askServers() {
         struct Answer: Decodable, Sendable { let servers: [Server] }
@@ -186,7 +282,11 @@ final class Calls {
             Task { _ = try? await API.call("POST", "/v1/mls/rooms/\(room)/signals", token: token, body: ["call": call, "bytes": act.bytes ?? ""], as: Empty.self) }
         case "start":
             link?.close()
+            #if os(iOS)
+            sound.begin(video: now?.video == true, bySystem: PhoneCalls.shared.has(call))
+            #else
             sound.begin(video: now?.video == true)
+            #endif
             link = CallLink(call, servers) { [weak self] in self?.tell($0) }
         case "stop":
             link?.close()
@@ -206,6 +306,8 @@ final class CallSound {
     enum Tone { case ring, waiting }
     private(set) var isSpeaker = false
     @ObservationIgnored private var isOn = false
+    /// The system decides when there is sound.
+    @ObservationIgnored private var isBySystem = false
     /// They have chosen by hand.
     @ObservationIgnored private var isChosen = false
     @ObservationIgnored private var tone: Tone?
@@ -213,11 +315,11 @@ final class CallSound {
     @ObservationIgnored private var shaking: Task<Void, Never>?
     @ObservationIgnored private var changes: Task<Void, Never>?
 
-    func begin(video: Bool) {
+    func begin(video: Bool, bySystem: Bool = false) {
         guard !isOn else { return }
-        (isOn, isChosen) = (true, false)
+        (isOn, isChosen, isBySystem) = (true, false, bySystem)
         #if os(iOS)
-        CallLink.takeSound(video: video)
+        CallLink.takeSound(video: video, bySystem: bySystem)
         look()
         changes = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification).map({ _ in }) { self?.look() }
@@ -237,7 +339,7 @@ final class CallSound {
         isOn = false
         changes?.cancel()
         #if os(iOS)
-        CallLink.leaveSound()
+        if !isBySystem { CallLink.leaveSound() }
         #endif
     }
 

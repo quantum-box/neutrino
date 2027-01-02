@@ -99,12 +99,17 @@ pub struct Post {
     /// Whether to count it as unread and ring the phones.
     #[serde(default)]
     notify: bool,
+    /// Somebody calls with this, and it is the number of the call: phones ring differently for that.
+    call: Option<String>,
 }
 
 pub async fn post(Ctx(state): Ctx<State>, me: Me, Path(room): Path<String>, Json(new): Json<Post>) -> Api<Value> {
     let device = device(&me)?;
     if new.id.is_empty() || new.id.len() > 64 {
         return Err(bad("メッセージの番号が正しくありません"));
+    }
+    if new.call.as_ref().is_some_and(|c| !new.notify || !crate::calls::is_id(c)) {
+        return Err(bad("通話の番号が正しくありません"));
     }
     let sealed = bytes(&new.bytes)?;
     let message: ProtocolMessage = MlsMessageIn::tls_deserialize_exact(&sealed)
@@ -252,7 +257,7 @@ pub async fn post(Ctx(state): Ctx<State>, me: Me, Path(room): Path<String>, Json
         }
     }
     if new.notify {
-        crate::push::ring(&state, &room, n, &me.0.id);
+        crate::push::ring(&state, &room, n, &me.0.id, new.call.filter(|_| kind == "direct" && me.0.kind == "human"));
         crate::push::read_elsewhere(&state, &me.0.id, Some(device), &room);
     }
     Ok(Json(json!({ "result": "accepted", "n": n })))

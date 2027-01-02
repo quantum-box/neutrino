@@ -3,8 +3,9 @@
 # Usage: ./run-on-iphone.sh <iPhone UDID> <server>
 # <server> is https://..., or this Mac's address on the VPN. For the Mac, the server must run with
 # DEVICE_BIND=<that address>:8787 DEVICE_IP=<the iPhone's address on the VPN>.
-# The first time, Xcode registers the app and this iPhone with the team, and allows it "Sign in with Apple"
-# and to open the server's links.
+# The first time, Xcode registers the app and this iPhone with the team, and allows it "Sign in with Apple",
+# notifications, and to open the server's links. It also registers the App Group that the app shares with
+# the part that puts names into notifications.
 set -euo pipefail
 cd "$(dirname "$0")"
 udid=$1 server=$2 links=links.invalid
@@ -13,7 +14,9 @@ xcodegen generate > /dev/null
 if [[ $server != https://* ]]; then
   # Plain HTTP to this one address, in this build only: the VPN encrypts the way there.
   b=/usr/libexec/PlistBuddy k=":NSAppTransportSecurity:NSExceptionDomains"
-  $b -c "Add $k dict" -c "Add $k:$server dict" -c "Add $k:$server:NSExceptionAllowsInsecureHTTPLoads bool true" Musubi/Info.plist
+  for part in Musubi Notify; do
+    $b -c "Add $k dict" -c "Add $k:$server dict" -c "Add $k:$server:NSExceptionAllowsInsecureHTTPLoads bool true" $part/Info.plist
+  done
   server=$server:8787
 else
   links=${server#https://} links=${links%%/*}

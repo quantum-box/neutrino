@@ -2,6 +2,8 @@
 //! same size, which only the phone can open. It says which place in which room this is about,
 //! because even that would show them who is in a room together. Apple also gets a fixed text to show
 //! when that fails. On Android the app itself puts every notification together, that text included.
+//! An iPhone hears of a call in a way of its own, PushKit: only that wakes a closed app, which then
+//! has to ring at once. So Apple learns that it is a call, but not whose.
 use std::{collections::HashMap, io::Write, path::PathBuf, sync::Mutex, time::Duration};
 
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
@@ -30,6 +32,9 @@ const NOTE: usize = 200;
 const TOKEN_LASTS: i64 = 40 * 60 * 1000;
 /// After this a ring is of no use any more. The message itself is not affected.
 const KEPT: i64 = 7 * 24 * 3600;
+/// The same for a call, in seconds. Nobody rings for much longer.
+const CALLS_KEPT: i64 = 30;
+const CALL: &str = "voip";
 
 pub const RESTART: &str = "アカウントをはじめ直す申し込みがありました。心当たりがなければ、アプリを開いて止めてください。";
 pub const DEVICE: &str = "新しい端末がログインを待っています。心当たりがなければ、許可しないでください。";
@@ -72,7 +77,7 @@ impl Service {
 pub struct Sent {
     pub service: Service,
     pub token: String,
-    /// `alert`, or `background` for what nobody sees.
+    /// `alert`, `background` for what nobody sees, or `voip` for a call.
     pub kind: &'static str,
     pub payload: Value,
 }
@@ -81,6 +86,9 @@ pub struct Push {
     pub way: Way,
     /// Someone who is looking at a device right now gets this long to read it there.
     pub wait: Duration,
+    /// A phone that was told of a call gets this long to connect. Otherwise it is off or out of reach,
+    /// and hears of the call as of any message, once it is back.
+    pub wait_for_call: Duration,
     /// Up to where each device was rung by this server, by room. Lost with a restart, and then a
     /// notification stays until the app is opened.
     rung: Mutex<HashMap<String, HashMap<String, i64>>>,
@@ -88,7 +96,7 @@ pub struct Push {
 
 impl Push {
     pub fn new(way: Way) -> Self {
-        Self { way, wait: Duration::from_secs(3), rung: Mutex::default() }
+        Self { way, wait: Duration::from_secs(3), wait_for_call: Duration::from_secs(15), rung: Mutex::default() }
     }
 
     fn is_off(&self) -> bool {
@@ -101,8 +109,12 @@ struct Phone {
     service: String,
     token: String,
     key: String,
+    /// Where it wants to hear of calls.
+    calls: Option<String>,
 }
-from_row!(Phone { device, service, token, key });
+from_row!(Phone { device, service, token, key, calls });
+/// Of the devices `d` that may be rung.
+const PHONES: &str = "SELECT p.device, p.service, p.token, p.key, c.token AS calls FROM pushes p JOIN devices d ON d.key = p.device AND d.active = 1 LEFT JOIN call_pushes c ON c.device = p.device";
 
 impl Phone {
     fn service(&self) -> Service {
@@ -120,30 +132,41 @@ pub struct Registration {
     service: Service,
     /// Made by the device, to open its notes with.
     key: String,
+    /// Apple's other token, for calls.
+    calls: Option<String>,
 }
 
 /// Where this device is reached, sent at every start. Whoever used the phone before is not rung on it any more.
 pub async fn register(Ctx(state): Ctx<State>, Me(me, device): Me, Json(new): Json<Registration>) -> Api<Value> {
     let Some(device) = device.filter(|_| me.kind == "human") else { return Err(forbidden("この端末では使えません")) };
     // Apple's becomes part of an address.
-    let is_token = (8..=512).contains(&new.token.len()) && new.token.bytes().all(|b| match new.service {
+    let is_token = |token: &str| (8..=512).contains(&token.len()) && token.bytes().all(|b| match new.service {
         Service::Apple => b.is_ascii_hexdigit(),
         Service::Google => b.is_ascii_alphanumeric() || b"-_:".contains(&b),
     });
-    if !is_token || hex::decode(&new.key).is_none_or(|k| k.len() != 32) {
+    let is_good = is_token(&new.token) && new.calls.as_ref().is_none_or(|c| new.service == Service::Apple && is_token(c));
+    if !is_good || hex::decode(&new.key).is_none_or(|k| k.len() != 32) {
         return Err(bad("通知の設定が正しくありません"));
     }
     let token = if new.service == Service::Apple { new.token.to_ascii_lowercase() } else { new.token };
     let mut tx = state.write().await?;
     db::query("DELETE FROM pushes WHERE token = ? OR device = ?").bind(&token).bind(&device).execute(&mut *tx).await?;
     db::query("INSERT INTO pushes (device, service, token, key, at) VALUES (?, ?, ?, ?, ?)").bind(&device).bind(new.service.name()).bind(&token).bind(&new.key).bind(now_ms()).execute(&mut *tx).await?;
+    let calls = new.calls.map(|c| c.to_ascii_lowercase());
+    db::query("DELETE FROM call_pushes WHERE token = ? OR device = ?").bind(&calls).bind(&device).execute(&mut *tx).await?;
+    if let Some(calls) = calls {
+        db::query("INSERT INTO call_pushes (device, token, at) VALUES (?, ?, ?)").bind(&device).bind(&calls).bind(now_ms()).execute(&mut *tx).await?;
+    }
     still_active(&mut tx, &Some(device)).await?;
     tx.commit().await?;
     Ok(Json(json!({})))
 }
 
 pub async fn unregister(Ctx(state): Ctx<State>, Me(_, device): Me) -> Api<Value> {
-    db::query("DELETE FROM pushes WHERE device = ?").bind(device).execute(&state.db).await?;
+    let Some(device) = device else { return Ok(Json(json!({}))) };
+    let mut tx = state.write().await?;
+    forget(&mut tx, &device).await?;
+    tx.commit().await?;
     Ok(Json(json!({})))
 }
 
@@ -162,7 +185,8 @@ pub async fn unmute(Ctx(state): Ctx<State>, Me(me, _): Me, Path(room): Path<Stri
 }
 
 pub async fn forget(tx: &mut Conn, device: &str) -> db::Result<()> {
-    db::query("DELETE FROM pushes WHERE device = ?").bind(device).execute(tx).await.map(|_| ())
+    db::query("DELETE FROM pushes WHERE device = ?").bind(device).execute(&mut *tx).await?;
+    db::query("DELETE FROM call_pushes WHERE device = ?").bind(device).execute(&mut *tx).await.map(|_| ())
 }
 
 // ---- what rings ----
@@ -192,7 +216,8 @@ async fn total(state: &State, user: &str) -> db::Result<i64> {
 }
 
 /// Something new at place `n` of a room, for everybody but the sender. Never holds up the sender.
-pub fn ring(state: &State, room: &str, n: i64, sender: &str) {
+/// `call`: somebody calls, and this is the number of the call.
+pub fn ring(state: &State, room: &str, n: i64, sender: &str, call: Option<String>) {
     if state.push.is_off() {
         return;
     }
@@ -200,13 +225,25 @@ pub fn ring(state: &State, room: &str, n: i64, sender: &str) {
     state.clone().tasks.spawn(async move {
         let people: db::Result<Vec<String>> = db::query_scalar("SELECT user_id FROM members WHERE room_id = ? AND user_id <> ?").bind(&room).bind(&sender).fetch_all(&state.db).await;
         for user in people.unwrap_or_else(failed) {
-            let (state, room) = (state.clone(), room.clone());
+            let (state, room, call) = (state.clone(), room.clone(), call.clone());
             state.clone().tasks.spawn(async move {
+                let told = match &call {
+                    Some(call) => ring_calls(&state, &room, n, &user, call).await.unwrap_or_else(failed),
+                    None => vec![],
+                };
                 // A connection does not prove that anybody is looking, so this only waits.
                 if state.hub.is_connected(&user) {
                     clock::sleep(state.push.wait).await;
                 }
-                if let Err(error) = ring_one(&state, &room, n, &user).await {
+                if let Err(error) = ring_one(&state, &room, n, &user, &|d| !told.iter().any(|t| t == d), None).await {
+                    tracing::error!(%error, "ringing");
+                }
+                if told.is_empty() {
+                    return;
+                }
+                clock::sleep(state.push.wait_for_call).await;
+                let is_lost = |d: &str| told.iter().any(|t| t == d) && !state.hub.is_device_connected(&user, d);
+                if let Err(error) = ring_one(&state, &room, n, &user, &is_lost, call.as_deref()).await {
                     tracing::error!(%error, "ringing");
                 }
             });
@@ -219,19 +256,43 @@ fn failed<T>(error: db::Error) -> Vec<T> {
     vec![]
 }
 
-async fn ring_one(state: &State, room: &str, n: i64, user: &str) -> db::Result<()> {
-    let phones: Vec<Phone> = db::query_as(
-        "SELECT p.device, p.service, p.token, p.key FROM pushes p JOIN devices d ON d.key = p.device AND d.active = 1
-         JOIN members m ON m.user_id = d.user_id AND m.room_id = ? AND m.last_read < ?
-         WHERE d.user_id = ? AND NOT EXISTS (SELECT 1 FROM muted WHERE user_id = ? AND room_id = ?)",
-    )
+/// The phones of a person who has not read up to there and wants to hear of it.
+async fn phones_for(state: &State, room: &str, n: i64, user: &str) -> db::Result<Vec<Phone>> {
+    db::query_as(&format!(
+        "{PHONES} JOIN members m ON m.user_id = d.user_id AND m.room_id = ? AND m.last_read < ?
+         WHERE d.user_id = ? AND NOT EXISTS (SELECT 1 FROM muted WHERE user_id = ? AND room_id = ?)"
+    ))
     .bind(room)
     .bind(n)
     .bind(user)
     .bind(user)
     .bind(room)
     .fetch_all(&state.db)
-    .await?;
+    .await
+}
+
+/// Lets iPhones ring for a call, also those that are connected: the app may be asleep all the same,
+/// and it knows a call that it has heard of already. Says which devices were told.
+async fn ring_calls(state: &State, room: &str, n: i64, user: &str, call: &str) -> db::Result<Vec<String>> {
+    let mut told = vec![];
+    let phones = phones_for(state, room, n, user).await?;
+    if phones.iter().all(|p| p.calls.is_none()) {
+        return Ok(told);
+    }
+    let unread = total(state, user).await?;
+    for mut phone in phones {
+        let Some(token) = phone.calls.take() else { continue };
+        let Some(note) = seal(&phone.key, json!({ "kind": "call", "room": room, "n": n, "unread": unread, "call": call })) else { continue };
+        told.push(phone.device.clone());
+        send(state, Phone { token, ..phone }, CALL, json!({ "m": note }), None);
+    }
+    Ok(told)
+}
+
+/// `name`: lets the app put something better in its place.
+async fn ring_one(state: &State, room: &str, n: i64, user: &str, is_meant: &(impl Fn(&str) -> bool + Sync), name: Option<&str>) -> db::Result<()> {
+    let mut phones = phones_for(state, room, n, user).await?;
+    phones.retain(|p| is_meant(&p.device));
     if phones.is_empty() {
         return Ok(());
     }
@@ -247,7 +308,7 @@ async fn ring_one(state: &State, room: &str, n: i64, user: &str) -> db::Result<(
             Service::Apple => json!({ "aps": { "alert": { "body": "新しいメッセージ" }, "sound": "default", "mutable-content": 1 }, "m": note }),
             Service::Google => json!({ "m": note }),
         };
-        send(state, phone, "alert", payload, None);
+        send(state, phone, "alert", payload, name);
     }
     Ok(())
 }
@@ -265,7 +326,7 @@ pub fn read_elsewhere(state: &State, user: &str, device: Option<&str>, room: &st
             if unread > 0 {
                 return Ok(());
             }
-            let phones: Vec<Phone> = db::query_as("SELECT p.device, p.service, p.token, p.key FROM pushes p JOIN devices d ON d.key = p.device AND d.active = 1 WHERE d.user_id = ?").bind(&user).fetch_all(&state.db).await?;
+            let phones: Vec<Phone> = db::query_as(&format!("{PHONES} WHERE d.user_id = ?")).bind(&user).fetch_all(&state.db).await?;
             let all = total(&state, &user).await?;
             for phone in phones {
                 let was = state.push.rung.lock().unwrap().get_mut(&phone.device).and_then(|r| r.remove(&room));
@@ -294,7 +355,7 @@ pub fn warn(state: &State, user: &str, except: Option<&str>, name: &'static str,
     let (state, user, except) = (state.clone(), user.to_owned(), except.map(str::to_owned));
     state.clone().tasks.spawn(async move {
         let phones: db::Result<Vec<Phone>> =
-            db::query_as("SELECT p.device, p.service, p.token, p.key FROM pushes p JOIN devices d ON d.key = p.device AND d.active = 1 WHERE d.user_id = ? AND d.key IS NOT ?")
+            db::query_as(&format!("{PHONES} WHERE d.user_id = ? AND d.key IS NOT ?"))
                 .bind(&user)
                 .bind(&except)
                 .fetch_all(&state.db)
@@ -328,13 +389,8 @@ pub fn stickers(state: &State, device: &str, set: &str, made: i64) {
     let (state, device, set) = (state.clone(), device.to_owned(), set.to_owned());
     state.clone().tasks.spawn(async move {
         clock::sleep(state.push.wait).await;
-        let phone: db::Result<Option<Phone>> = db::query_as(
-            "SELECT p.device, p.service, p.token, p.key FROM pushes p JOIN devices d ON d.key = p.device AND d.active = 1 WHERE p.device = ? AND EXISTS (SELECT 1 FROM sets WHERE id = ?)",
-        )
-        .bind(&device)
-        .bind(&set)
-        .fetch_optional(&state.db)
-        .await;
+        let phone: db::Result<Option<Phone>> =
+            db::query_as(&format!("{PHONES} WHERE p.device = ? AND EXISTS (SELECT 1 FROM sets WHERE id = ?)")).bind(&device).bind(&set).fetch_optional(&state.db).await;
         let phone = match phone {
             Ok(Some(phone)) => phone,
             Ok(None) => return,
@@ -348,7 +404,7 @@ pub fn stickers(state: &State, device: &str, set: &str, made: i64) {
     });
 }
 
-fn send(state: &State, phone: Phone, kind: &'static str, payload: Value, name: Option<&'static str>) {
+fn send(state: &State, phone: Phone, kind: &'static str, payload: Value, name: Option<&str>) {
     let sent = Sent { service: phone.service(), token: phone.token, kind, payload };
     match &state.push.way {
         Way::Off => {}
@@ -361,8 +417,9 @@ fn send(state: &State, phone: Phone, kind: &'static str, payload: Value, name: O
             }
         }
         Way::Real { .. } => {
-            let state = state.clone();
+            let (state, name) = (state.clone(), name.map(str::to_owned));
             state.clone().tasks.spawn(async move {
+                let name = name.as_deref();
                 let Way::Real { apple, google } = &state.push.way else { return };
                 let gone = match (sent.service, apple, google) {
                     (Service::Apple, Some(apns), _) => clock::here(apns.deliver(&sent, name)).await,
@@ -371,7 +428,7 @@ fn send(state: &State, phone: Phone, kind: &'static str, payload: Value, name: O
                 };
                 // Registered after that moment, it is a good one again.
                 let Some(gone) = gone else { return };
-                let done = db::query("DELETE FROM pushes WHERE token = ? AND at <= ?").bind(&sent.token).bind(gone).execute(&state.db).await;
+                let done = db::query(if sent.kind == CALL { "DELETE FROM call_pushes WHERE token = ? AND at <= ?" } else { "DELETE FROM pushes WHERE token = ? AND at <= ?" }).bind(&sent.token).bind(gone).execute(&state.db).await;
                 if let Err(error) = done {
                     tracing::error!(%error, "forgetting a token");
                 }
@@ -420,6 +477,13 @@ impl Apns {
         Ok(apns)
     }
 
+    /// `set`: the settings by name. The app and its team are the same as for signing in and for links.
+    pub fn from_settings(key: &str, set: impl Fn(&str) -> Option<String>) -> Result<Self, Box<dyn std::error::Error>> {
+        let need = |name: &str, or: &str| set(name).or_else(|| set(or)).ok_or(format!("the key for notifications also needs {name}"));
+        let host = set("APNS_HOST").unwrap_or_else(|| "https://api.sandbox.push.apple.com".into());
+        Self::new(&host, &need("APNS_TOPIC", "APPLE_BUNDLE_ID")?, &need("APNS_KEY_ID", "")?, &need("APNS_TEAM_ID", "APPLE_TEAM_ID")?, key)
+    }
+
     fn sign(&self, anew: bool) -> jsonwebtoken::errors::Result<String> {
         let mut signed = self.signed.lock().unwrap();
         if let Some((_, token)) = signed.as_ref().filter(|(at, _)| !anew && now_ms() - at < TOKEN_LASTS) {
@@ -440,6 +504,8 @@ impl Apns {
             reason: String,
             timestamp: Option<i64>,
         }
+        let is_call = sent.kind == CALL;
+        let topic = if is_call { format!("{}.voip", self.topic) } else { self.topic.clone() };
         let mut anew = false;
         for _ in 0..2 {
             let started = now_ms();
@@ -447,10 +513,10 @@ impl Apns {
                 .http
                 .post(format!("{}/3/device/{}", self.host, sent.token))
                 .header("authorization", format!("bearer {}", self.sign(anew).ok()?))
-                .header("apns-topic", &self.topic)
+                .header("apns-topic", &topic)
                 .header("apns-push-type", sent.kind)
-                .header("apns-priority", if sent.kind == "alert" { "10" } else { "5" })
-                .header("apns-expiration", now_ms() / 1000 + KEPT);
+                .header("apns-priority", if sent.kind == "background" { "5" } else { "10" })
+                .header("apns-expiration", now_ms() / 1000 + if is_call { CALLS_KEPT } else { KEPT });
             if let Some(name) = name {
                 request = request.header("apns-collapse-id", name);
             }

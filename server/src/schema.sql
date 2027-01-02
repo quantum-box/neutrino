@@ -256,6 +256,8 @@ CREATE TABLE IF NOT EXISTS pushes (
   key TEXT NOT NULL,
   at INTEGER NOT NULL
 );
+-- Where Apple reaches the same device for a call, which has a way of its own.
+CREATE TABLE IF NOT EXISTS call_pushes (device TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
 -- Chats about which a person wants no notice.
 CREATE TABLE IF NOT EXISTS muted (user_id TEXT NOT NULL, room_id TEXT NOT NULL, PRIMARY KEY (user_id, room_id));
 -- How often each person has asked the AI, today and in the last minute they did.
