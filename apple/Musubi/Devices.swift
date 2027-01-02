@@ -677,12 +677,17 @@ struct LoginsView: View {
                 LabeledContent("電話番号", value: store.keys?.phone ?? "なし")
                 if store.keys?.apple == true { LabeledContent("Apple Account", value: "使えます") }
                 if store.keys?.google == true { LabeledContent("Google アカウント", value: "Android で使えます") }
-                if store.keys?.tachyon == true { LabeledContent("TACHYON アカウント", value: "使えます") } else if methods?.tachyon == true {
+                if store.keys?.tachyon == true {
+                    LabeledContent("TACHYON アカウント", value: "使えます")
+                    Button("TACHYON の登録メールを確かめる") { Task { await look() } }.disabled(busy)
+                } else if methods?.tachyon == true {
                     Button("TACHYON アカウントを追加") { Task { await begin(member: true) } }.disabled(busy)
                 }
                 // Also without phone numbers, when the rest of this page is not there.
                 Problem(text: problem)
-            } footer: { Text("新しい端末でログインするときの本人確認に使います。") }
+            } footer: {
+                Text("新しい端末でログインするときの本人確認に使います。" + (store.keys?.tachyon == true ? "\n\nTACHYON のメールアドレスは、本人確認の後に TACHYON の画面に出ます。同じ画面で退会すると、このアカウントもすぐに消えます。" : ""))
+            }
             // Without SMS, nobody could finish what this begins.
             if methods?.phone == false { Section { Text("電話番号でのログインは、まだ使えません。").foregroundStyle(.secondary) } } else { Section {
                 if changing {
@@ -703,6 +708,16 @@ struct LoginsView: View {
         .sheet(isPresented: $typing, onDismiss: { if typed { typed = false; Task { await go() } } }) {
             TypeCodeView(title: "復元コード") { try await store.keep(code: $0); typed = true }.modifier(IntruderWarning())
         }
+    }
+
+    /// Tachyon does not tell us the address, and shows it on its own page. They can also leave there.
+    private func look() async {
+        (problem, busy) = (nil, true)
+        defer { busy = false }
+        do {
+            try await Member.openAccount(browser, token: store.token)
+            try await store.recheckMember()
+        } catch { problem = error.localizedDescription }
     }
 
     /// The code on this device may be used only by its owner. Otherwise the one on paper is needed.
@@ -796,7 +811,7 @@ struct DeleteAccountView: View {
                     Button("アカウントを削除", role: .destructive) { if isMember { leave() } else { asking = true } }.disabled(busy)
                     Problem(text: problem)
                 } footer: {
-                    Text((isMember ? "TACHYON の画面を開きます。そこで退会すると、このアカウントもすぐに削除します。取り消せません。同じ画面の「すべての端末からログアウト」は、このアプリには効きません。端末は「スマホを替える・なくした」から外せます。" : "7日後に削除します。それまでは、どの端末からでも取り消せます。") + "\n\n名前、ID、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + (store.bots.isEmpty ? "" : "\n\nボットも止まり、元には戻せません。"))
+                    Text((isMember ? "TACHYON の画面を開きます。そこで退会すると、このアカウントもすぐに削除します。取り消せません。同じ画面の「すべての端末からログアウト」は、このアプリには効きません。端末は「スマホを替える・なくした」から外せます。" : "7日後に削除します。それまでは、どの端末からでも取り消せます。") + "\n\n名前、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。ID は、なりすましを見つけるための記録に残ります。友だちが受け取ったメッセージは、友だちの端末に残ります。" + (store.bots.isEmpty ? "" : "\n\nボットも止まり、元には戻せません。"))
                 }
             }
         }

@@ -105,6 +105,32 @@ async fn a_mistake_in_the_form_does_not_use_the_ticket_up() {
 }
 
 #[tokio::test]
+async fn an_id_that_is_taken_is_told_before_signing_up() {
+    let s = Server::start(None).await;
+    s.join("aoi").await;
+    let ticket = s.ticket("08000000001").await;
+    let ask = |ticket: &Value, handle: &str| {
+        let wish = json!({ "ticket": ticket["ticket"], "handle": handle });
+        async { s.post("", "/v1/signup/check", wish).await }
+    };
+    assert_eq!(ask(&ticket, "aoi").await, (200, json!({ "free": false })));
+    assert_eq!(ask(&ticket, "haru").await, (200, json!({ "free": true })));
+    assert_eq!(ask(&ticket, "Haru").await.0, 400);
+    assert_eq!(ask(&json!({ "ticket": "x" }), "aoi").await.0, 410, "not to just anybody");
+    assert_eq!(s.sign_up("haru", "x", "", &ticket).await.0, 200, "asking does not use the ticket up");
+    assert_eq!(ask(&ticket, "mei").await.0, 410);
+
+    let other = s.ticket("08000000002").await;
+    let mut last = 0;
+    for _ in 0..31 {
+        last = ask(&other, "aoi").await.0;
+    }
+    assert_eq!(last, 429, "against trying many IDs");
+    // Over a minute's end the count begins anew, but signing up never depends on it.
+    assert_eq!(s.sign_up("mei", "x", "", &other).await.0, 200);
+}
+
+#[tokio::test]
 async fn the_phone_number_alone_opens_nothing() {
     let s = Server::start(None).await;
     let (a, b) = (s.join("aoi").await, s.join("haru").await);

@@ -56,6 +56,13 @@ spec:
         # The same for "Sign in with Google": the web client's ID, which Google shows to anybody. Not its secret.
         - name: GOOGLE_CLIENT_ID
           value: 8983716058-08o1mf5o8qr7n685ivih3vu86s7qbhpm.apps.googleusercontent.com
+        # Who draws the stickers: Tachyon's gateway, which puts the cost on this tenant.
+        - name: TACHYON_TENANT_ID
+          valueFrom:
+            secret: neutrino/TACHYON_TENANT_ID
+        - name: TACHYON_API_KEY
+          valueFrom:
+            secret: neutrino/TACHYON_API_KEY
         # Sign-in for members of Tachyon. Both are in the address of its page. The third part is the secret.
         - name: MEMBER_ISSUER
           value: https://api.n1.tachy.one/end-users/eud_01mb7vaxas28ng8mqfpxjqvq8m

@@ -316,6 +316,8 @@ struct Ticket: Codable, Hashable, Sendable {
 /// What the server takes as an ID, told while it is typed.
 enum Handle {
     static let rule = "3〜20文字の英小文字、数字、_ です。"
+    static let taken = "この ID は、もう使われています。別の ID にしてください。"
+    static let free = "この ID は使えます。"
     /// Capitals and full-width letters are what a keyboard makes of the right ones.
     static func typed(_ text: String) -> String {
         String(text.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })

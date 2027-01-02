@@ -41,7 +41,8 @@ enum Drawing {
         }
     }
 
-    /// Only the part where there is anything to see.
+    /// Only the part where there is anything to see, without what is too faint to see. The AI leaves such dots all
+    /// around, and the white edge is drawn so many times over that it would make a white haze of them.
     private static func seen(_ image: CGImage) -> CGImage {
         let (w, h) = (image.width, image.height)
         guard let canvas = canvas(w, h) else { return image }
@@ -49,13 +50,15 @@ enum Drawing {
         guard let bytes = canvas.data?.assumingMemoryBound(to: UInt8.self) else { return image }
         var (left, right, top, bottom) = (w, 0, h, 0)
         for y in 0..<h {
-            for x in 0..<w where bytes[(y * w + x) * 4 + 3] > 16 {
+            for x in 0..<w {
+                let dot = bytes + (y * w + x) * 4
+                guard dot[3] > 16 else { dot.update(repeating: 0, count: 4); continue }
                 (left, right) = (min(left, x), max(right, x + 1))
                 (top, bottom) = (min(top, y), max(bottom, y + 1))
             }
         }
-        guard left < right else { return image }
-        return image.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) ?? image
+        guard left < right, let clear = canvas.makeImage() else { return image }
+        return clear.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) ?? image
     }
 
     /// The same shape, all white.

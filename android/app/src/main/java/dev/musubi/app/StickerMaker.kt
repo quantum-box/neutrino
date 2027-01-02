@@ -103,6 +103,7 @@ object Drawing {
     /** As in vault/src/stickers.rs. */
     private const val LARGEST = 1024
     const val MOST_WORDS = 20
+    private const val FAINT = 16
     /** What the server takes to go by. */
     const val MOST_MODEL = 700 shl 10
 
@@ -125,12 +126,21 @@ object Drawing {
     /** Small enough for the server. */
     fun model(plain: ByteArray): ByteArray = if (plain.size <= MOST_MODEL) plain else decode(plain, 320)?.let(::png) ?: plain
 
+    /** Without what is too faint to see. The AI leaves such dots all around, and the white edge is drawn
+     * so many times over that it would make a white haze of them. */
+    private fun clear(image: Bitmap): Bitmap {
+        val (w, h) = image.width to image.height
+        val all = IntArray(w * h).also { image.getPixels(it, 0, w, 0, 0, w, h) }
+        for (n in all.indices) if (all[n] ushr 24 <= FAINT) all[n] = 0
+        return Bitmap.createBitmap(all, w, h, Bitmap.Config.ARGB_8888)
+    }
+
     /** Where there is anything to see. */
     private fun seen(image: Bitmap): Rect {
         val (w, h) = image.width to image.height
         val all = IntArray(w * h).also { image.getPixels(it, 0, w, 0, 0, w, h) }
         val found = Rect(w, h, 0, 0)
-        for (y in 0 until h) for (x in 0 until w) if (all[y * w + x] ushr 24 > 16) {
+        for (y in 0 until h) for (x in 0 until w) if (all[y * w + x] ushr 24 > FAINT) {
             if (x < found.left) found.left = x
             if (x >= found.right) found.right = x + 1
             if (y < found.top) found.top = y
@@ -151,7 +161,8 @@ object Drawing {
 
     /** [words] stand below the drawing, a little over it. Around everything goes a white edge, so that
      * it can be seen on any background. */
-    fun sticker(plain: Bitmap, words: String): Bitmap {
+    fun sticker(drawn: Bitmap, words: String): Bitmap {
+        val plain = clear(drawn)
         val out = Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val texts = lines(words)
