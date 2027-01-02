@@ -332,7 +332,7 @@ private struct RoomRow: View {
         let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         HStack(spacing: 12) {
             if !large {
-                Avatar(name: room.name(for: me), symbol: room.kind == "group" ? "person.2.fill" : nil, id: Tone.key(room, me: me), base: theme.theme.isPlain ? 46 : 50)
+                Avatar(name: room.name(for: me), symbol: room.kind == "group" ? "person.2.fill" : nil, id: Tone.key(room, me: me), base: theme.theme.isPlain ? 46 : 50, isLit: isLit)
             }
             VStack(alignment: .leading, spacing: 2) {
                 line {
@@ -474,13 +474,15 @@ struct Avatar: View {
     /// Whose colour.
     var id: String?
     var base = 46.0
+    /// On a row in the same colour.
+    var isLit = false
     @Environment(\.theme) private var theme
     @ScaledMetric(relativeTo: .headline) private var scale = 1.0
     private var size: Double { base * min(scale, 1.4) }
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * (theme.theme == .people ? 0.3 : 0.5)).fill(Tone(of: id ?? name ?? "").strong)
+            RoundedRectangle(cornerRadius: size * (theme.theme == .people ? 0.3 : 0.5)).fill(isLit ? Tone(of: id ?? name ?? "").deep : Tone(of: id ?? name ?? "").strong)
             if let symbol { Image(systemName: symbol) } else { Text(String(name?.prefix(1) ?? "")).font(.system(size: size * 0.43, weight: .bold)) }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

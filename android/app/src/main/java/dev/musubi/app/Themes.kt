@@ -130,7 +130,7 @@ enum class Daytime(val hello: String, val high: Color, val low: Color, val hill:
     Morning("おはよう", Color(0xFFFFC4AE), Color(0xFFD7EDF4), Color(0xFF93BD94), Color(0xFF3F7257)),
     Day("こんにちは", Color(0xFF7CC7EF), Color(0xFFE2F5FB), Color(0xFF82C47F), Color(0xFF2F7A45)),
     Evening("おかえり", Color(0xFFF2805F), Color(0xFFFFD7A0), Color(0xFFA65A72), Color(0xFF6E3B5E)),
-    Night("こんばんは", Color(0xFF1F2350), Color(0xFF5A4686), Color(0xFF332C58), Color(0xFF1B1838));
+    Night("こんばんは", Color(0xFF1F2350), Color(0xFF3E3470), Color(0xFF332C58), Color(0xFF1B1838));
 
     val ink: Color get() = if (this == Night) Color.White else Color(0xFF33202E)
     companion object { fun at(hour: Int): Daytime = when (hour) { in 5..9 -> Morning; in 10..15 -> Day; in 16..18 -> Evening; else -> Night } }
@@ -160,10 +160,12 @@ enum class Daytime(val hello: String, val high: Color, val low: Color, val hill:
         }
         Theme.Windows -> {
             val time = daytime()
-            val received = if (colors.dark) colors.received else Color.White
-            val here = colors.copy(received = received, over = time.ink, bar = time.high, barInk = time.ink, accent = if (colors.dark) colors.accent else Color(0xFF6A1F40),
+            // Light enough to stand out from the night.
+            val received = if (colors.dark) Color(0xFF574D8A) else Color.White
+            val quiet = if (colors.dark) Color(0xFFCFC7E6) else colors.quiet
+            val here = colors.copy(received = received, quiet = quiet, over = time.ink, bar = time.high, barInk = time.ink, accent = if (colors.dark) colors.accent else Color(0xFF6A1F40),
                 sky = Brush.verticalGradient(listOf(time.high, time.low)))
-            MaterialTheme(scheme.copy(surfaceVariant = received)) { CompositionLocalProvider(LocalColors provides here, content = content) }
+            MaterialTheme(scheme.copy(surfaceVariant = received, onSurfaceVariant = quiet)) { CompositionLocalProvider(LocalColors provides here, content = content) }
         }
         else -> content()
     }

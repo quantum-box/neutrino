@@ -128,14 +128,15 @@ struct Look: Equatable {
     /// The bubble of what others wrote.
     var received: Color {
         if let tone { return tone.received }
-        return sky == nil ? theme.received : Color(light: 0xFFFFFF, dark: 0x3B3563)
+        // Light enough to stand out from the night.
+        return sky == nil ? theme.received : Color(light: 0xFFFFFF, dark: 0x574D8A)
     }
     /// Words on the page itself.
     var ink: Color { sky?.ink ?? theme.ink.0 }
     var quiet: Color { sky?.ink ?? theme.ink.1 }
     /// Words in a bubble or a card.
     var cardInk: Color { theme.ink.0 }
-    var cardQuiet: Color { theme.ink.1 }
+    var cardQuiet: Color { sky == nil ? theme.ink.1 : Color(light: 0x6B4F63, dark: 0xCFC7E6) }
 
     /// Behind a page.
     var ground: AnyShapeStyle {
@@ -209,6 +210,8 @@ struct Tone: Equatable {
 
     /// Goes behind white text.
     var strong: Color { Color(hex: hex) }
+    /// On `strong` itself.
+    var deep: Color { Color(hex: mix(hex, 0x000000, 0.25)) }
     /// Behind a chat.
     var tint: Color { Color(light: mix(hex, 0xFFFFFF, 0.86), dark: darkTint) }
     private var darkTint: Int { mix(hex, 0x120E0D, 0.84) }
@@ -244,7 +247,7 @@ enum Daytime {
         case .morning: (0xFFC4AE, 0xD7EDF4, 0x93BD94, 0x3F7257)
         case .day: (0x7CC7EF, 0xE2F5FB, 0x82C47F, 0x2F7A45)
         case .evening: (0xF2805F, 0xFFD7A0, 0xA65A72, 0x6E3B5E)
-        case .night: (0x1F2350, 0x5A4686, 0x332C58, 0x1B1838)
+        case .night: (0x1F2350, 0x3E3470, 0x332C58, 0x1B1838)
         }
     }
     var high: Color { Color(hex: colors.high) }

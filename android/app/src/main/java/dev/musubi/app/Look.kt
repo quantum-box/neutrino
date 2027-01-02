@@ -130,8 +130,8 @@ private val roundedLetters = FontFamily(Font(R.font.rounded_medium, FontWeight.N
 }
 
 /** A person's first letter on their own colour, or a symbol for a group. [id]: whose colour. Screen readers have the name beside it. */
-@Composable fun Avatar(name: String? = null, isGroup: Boolean = false, size: Dp = 46.dp, id: String? = null) =
-    Box(Modifier.size(size).background(Tone.of(id ?: name ?: "").strong, if (LocalColors.current.theme == Theme.People) RoundedCornerShape(size * 0.3f) else CircleShape).clearAndSetSemantics {}, Alignment.Center) {
+@Composable fun Avatar(name: String? = null, isGroup: Boolean = false, size: Dp = 46.dp, id: String? = null, color: Color = Tone.of(id ?: name ?: "").strong) =
+    Box(Modifier.size(size).background(color, if (LocalColors.current.theme == Theme.People) RoundedCornerShape(size * 0.3f) else CircleShape).clearAndSetSemantics {}, Alignment.Center) {
         if (isGroup) Icon(Icons.Default.Group, null, Modifier.size(size / 2), Color.White)
         // Not larger with the text size, which would not fit.
         else Text(name?.let { it.substring(0, it.offsetByCodePoints(0, minOf(1, it.codePointCount(0, it.length)))) } ?: "", color = Color.White, fontWeight = FontWeight.Bold,

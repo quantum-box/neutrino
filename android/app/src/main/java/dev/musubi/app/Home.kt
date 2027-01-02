@@ -71,6 +71,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.height
@@ -357,7 +358,7 @@ private fun plainForm(text: String): String = Normalizer.normalize(text, Normali
     }
     Row(Modifier.fillMaxWidth().then(shape).clickable { nav.open(Screen.Chat(room.id)) }.heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = if (isLit) 16.dp else 10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        if (!large) Avatar(name, room.kind == "group", if (colors.theme.isPlain) 46.dp else 50.dp, Tone.key(room, me))
+        if (!large) Avatar(name, room.kind == "group", if (colors.theme.isPlain) 46.dp else 50.dp, Tone.key(room, me), if (isLit) lerp(tone.strong, Color.Black, 0.25f) else tone.strong)
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(name, Modifier.weight(1f), if (isLit) Color.White else Color.Unspecified, fontWeight = if (colors.theme == Theme.People) FontWeight.ExtraBold else null, style = MaterialTheme.typography.titleMedium, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
