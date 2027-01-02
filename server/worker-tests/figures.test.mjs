@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-const port = 8799;
+const port = 8811;
 
 test("the alarm sends the figures of today", async (t) => {
   let tell;
