@@ -5,6 +5,7 @@ mod assist;
 mod bots;
 mod calls;
 mod clock;
+mod company;
 pub mod db;
 mod hub;
 mod history;
@@ -33,6 +34,7 @@ pub use accounts::{phone, Sms, TrialPhone, DELETE_WAIT, RESTART_WAIT};
 pub use api::app;
 pub use assist::Secretary;
 pub use calls::Calls;
+pub use company::Company;
 pub use signer::{Signer, Who};
 pub use files::Files;
 pub use member::Member;
@@ -51,6 +53,8 @@ pub struct Inner {
     pub signers: Vec<Signer>,
     /// Where people sign in as members of Tachyon, if that is set up.
     pub member: Option<Member>,
+    /// How operators come in, if that is set up. Otherwise they have keys.
+    pub company: Option<Company>,
     pub push: Push,
     pub files: Files,
     pub calls: Calls,
@@ -94,6 +98,7 @@ impl State {
         Ok(Self(Arc::new(Inner {
             db,
             member: Member::from_settings(&public_url),
+            company: Company::from_settings(),
             hub: hub::Hub::default(),
             tasks: tasks::Tasks::default(),
             ai,
@@ -122,6 +127,12 @@ impl State {
     /// For tests. Otherwise it comes from the settings. Right after `open`, like `with_files`.
     pub fn with_member(mut self, member: Member) -> Self {
         Arc::get_mut(&mut self.0).expect("nobody else has it yet").member = Some(member);
+        self
+    }
+
+    /// The same for how operators come in.
+    pub fn with_company(mut self, company: Company) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").company = Some(company);
         self
     }
 

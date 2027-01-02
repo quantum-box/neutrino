@@ -103,7 +103,7 @@ impl Server {
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/target/debug/chat-server"));
         let mut child = Command::new(program)
             .env("DATABASE_PATH", dir.path().join("server.db")).env("FILES_DIR", dir.path().join("files")).env("BIND", format!("127.0.0.1:{port}"))
-            .env("SMS", "log").env("NO_COLOR", "1").env("RUST_LOG", "trace,hyper=trace").env_remove("ANTHROPIC_API_KEY")
+            .env("SMS", "log").env("NO_COLOR", "1").env("RUST_LOG", "trace,hyper=trace").env_remove("TACHYON_CHAT_KEY")
             .stdout(Stdio::piped()).spawn().expect("build ../server first");
         let (tx, codes) = mpsc::channel();
         let (out, log) = (child.stdout.take().unwrap(), dir.path().join("log"));

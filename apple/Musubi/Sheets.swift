@@ -214,6 +214,7 @@ struct AccountView: View {
                 }
                 Section { SignOutButton() }
                 Section { NavigationLink("アカウントの削除") { DeleteAccountView() } }
+                Section { NavigationLink("ライセンス") { LicensesView() } }
             }
             .formStyle(.grouped)
             .navigationTitle("アカウント")

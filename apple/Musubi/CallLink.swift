@@ -210,14 +210,18 @@ final class CallLink {
     // MARK: Sound. WebRTC wants to know of every change.
 
     #if os(iOS)
-    static func takeSound(video: Bool) {
+    /// `bySystem`: it only says what the sound is for. The system begins and ends it: see PhoneCalls.
+    static func takeSound(video: Bool, bySystem: Bool) {
         let how = RTCAudioSessionConfiguration.webRTC()
         how.category = AVAudioSession.Category.playAndRecord.rawValue
         // With a picture it is loud by itself, unless headphones are there.
         how.mode = (video ? AVAudioSession.Mode.videoChat : .voiceChat).rawValue
         how.categoryOptions = [.allowBluetoothHFP]
         RTCAudioSessionConfiguration.setWebRTC(how)
-        change { try $0.setConfiguration(how, active: true) }
+        change {
+            $0.useManualAudio = bySystem
+            if bySystem { $0.isAudioEnabled = false; try $0.setConfiguration(how) } else { try $0.setConfiguration(how, active: true) }
+        }
     }
     static func leaveSound() { change { try $0.setActive(false) } }
     static func speaker(_ yes: Bool) { change { try $0.overrideOutputAudioPort(yes ? .speaker : .none) } }

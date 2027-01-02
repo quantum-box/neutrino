@@ -166,7 +166,7 @@ impl<W: Wire> Service for Remote<W> {
 
     fn post(&mut self, o: &Outgoing<'_>) -> Result<Posted> {
         let body = json!({
-            "id": o.id, "bytes": text(o.bytes), "people": o.people, "notify": o.notify, "info": o.info.map(text),
+            "id": o.id, "bytes": text(o.bytes), "people": o.people, "notify": o.notify, "call": o.call, "info": o.info.map(text),
             "devices": o.welcome.map_or(vec![], |(d, _)| d.iter().map(|d| hex::encode(d)).collect()), "welcome": o.welcome.map(|(_, w)| text(w)),
         });
         let v = self.ask("POST", &format!("/v1/mls/rooms/{}/envelopes", safe(o.room)?), Some(body))?;

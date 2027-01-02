@@ -92,6 +92,7 @@ import kotlinx.coroutines.delay
         Other("戻る", !work.busy) { leave() }
     }
     else SignInPage(if (ticket.isPhone) "はじめての番号です" else "はじめてのログインです", "この${ticket.place}のアカウントは、まだありません。") {
+        Address(ticket)
         BackHandler(onBack = back)
         MainButton("新しくはじめる") { isNew = true }
         Quiet(if (ticket.isPhone) "前から使っている方は、新しくはじめないでください。前のスマホが使えるなら、先にそちらの「ログイン方法」で番号を変えます。前の番号が使えるなら、その番号でログインします。どちらもなければ、復元コードを使います。" else "前から使っている方は、新しくはじめないでください。前と同じ方法でログインするか、復元コードを使います。")
@@ -148,11 +149,7 @@ import kotlinx.coroutines.delay
     if (known.tachyon) MainButton("TACHYON で続ける", activity != null, work.busy) { work.run { Member.begin(adding = false) } }
     known.google?.let { client ->
         MainButton("Google で続ける", activity != null, work.busy) {
-            work.run {
-                val nonce: Map<String, String> = Api.call("POST", "/v1/google/nonce", null)
-                val token = Google.token(activity!!, client, nonce["nonce"] ?: "") ?: return@run
-                onProof(Api.call<Ticket, _>("POST", "/v1/google", null, mapOf("token" to token)).copy(by = Ticket.By.Google))
-            }
+            work.run { Google.prove(activity!!, client)?.let { onProof(it) } }
         }
     }
     if (!known.phone && known.google == null && !known.tachyon) Quiet("このサーバーでは、まだ Android からログインできません。")
@@ -230,12 +227,19 @@ import kotlinx.coroutines.delay
             supportingText = if (isLong) ({ Text("30文字までにしてください。") }) else null,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
         // The Japanese keyboard opens with letters only for this type.
-        val mistake = Handle.problem(handle)
+        var free: Boolean? by remember { mutableStateOf(null) }
+        LaunchedEffect(handle) {
+            free = null
+            if (!Handle.isRight(handle)) return@LaunchedEffect
+            delay(400)
+            free = store.isFree(handle, ticket)
+        }
+        val mistake = Handle.problem(handle) ?: if (free == false) Handle.TAKEN else null
         OutlinedTextField(handle, { handle = Handle.typed(it) }, Modifier.fillMaxWidth(), label = { Text("ID") }, placeholder = { Text("例: hanako_24") }, singleLine = true, isError = mistake != null,
-            supportingText = { Text(mistake ?: Handle.RULE, if (mistake == null) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite }) },
+            supportingText = { Text(mistake ?: if (free == true) Handle.FREE else Handle.RULE, if (mistake == null && free == null) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite }) },
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Password, ImeAction.Done))
         Problem(work.error)
-        GoingIn("はじめる", work, ticket.account, null, name.isNotBlank() && !isLong && Handle.isRight(handle)) { store.signUp(ticket, handle, name) }
+        GoingIn("はじめる", work, ticket.account, null, name.isNotBlank() && !isLong && Handle.isRight(handle) && free != false) { store.signUp(ticket, handle, name) }
         Other("最初に戻る", !work.busy, restart)
     }
 }
@@ -246,6 +250,7 @@ import kotlinx.coroutines.delay
     val work = rememberLasting()
     BackHandler { if (!work.busy) use(null) }
     SignInPage("あなたのアカウントですか？", "この${ticket.place}には、すでにアカウントがあります。") {
+        Address(ticket)
         Person(user.name, user.handle)
         Problem(work.error)
         GoingIn("自分のアカウント", work, ticket.account, user.handle) { store.signIn(ticket) }
@@ -291,6 +296,11 @@ import kotlinx.coroutines.delay
     Avatar(name)
     Text(name, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
     Text("@$handle", color = LocalColors.current.quiet)
+}
+
+/** Which of their accounts elsewhere it was. */
+@Composable private fun Address(ticket: Ticket) {
+    if (ticket.email != null) Text(ticket.email, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
 }
 
 @Composable private fun Quiet(text: String) = Text(text, color = LocalColors.current.quiet, style = MaterialTheme.typography.bodyMedium)
