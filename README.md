@@ -128,7 +128,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 
 ## 機能を一時的に止める
 
-費用や迷惑行為が急に増えたときに、新しい版を出さずに止められます。TACHYON の feature flag を見ていて（`server/src/switches.rs`）、オンにすると止まり、オフに戻すと動きます。1分ほどで効きます。
+費用や迷惑行為が急に増えたときに、新しい版を出さずに止められます。TACHYON の feature flag を見ていて（`server/src/switches.rs`）、オンにすると止まり、オフに戻すと動きます。効くまで、長くて2分ほどかかります。flag は、サーバーのテナントの親（platform）に、対象をサーバーのテナントだけにして（`TENANT_TARGETING`）、オフで作ります。
 
 | flag | 止まるもの |
 | --- | --- |
