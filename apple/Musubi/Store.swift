@@ -129,9 +129,13 @@ final class Store {
         keys?.restart.flatMap { $0.device == thisDevice || $0 == seenRestart ? nil : $0 }
     }
 
+    /// There is one. The system may start the app for a call, without anything on screen.
+    private(set) static var current: Store?
     static func ifPossible() -> Store? {
+        if let current { return current }
         do { _ = try Keychain.certainSession() } catch { return nil }
-        return Store()
+        current = Store()
+        return current
     }
 
     init() {
@@ -278,6 +282,12 @@ final class Store {
         start(try same(ticket, await API.call("POST", "/v1/signup", token: nil, body: body)))
         self.newcomer = nil
         codeToKeep = newcomer.recovery.code
+    }
+
+    /// Whether nobody has this ID yet, or nothing if the server does not say. Signing up finds out in any case.
+    func isFree(_ handle: String, for ticket: Ticket) async -> Bool? {
+        let said: [String: Bool]? = try? await API.call("POST", "/v1/signup/check", token: nil, body: ["ticket": ticket.ticket, "handle": handle])
+        return said?["free"]
     }
 
     private func device(for account: String) throws -> Keys.Device {
@@ -1052,7 +1062,7 @@ final class Store {
         }
     }
 
-    private func registerPush() async {
+    func registerPush() async {
         #if os(iOS)
         if let token, !waiting { await Push.register(token) { self.token == token } }
         #endif
@@ -1317,6 +1327,7 @@ final class Store {
         defer { catchingUp = false }
         repeat {
             syncAgain = false
+            let began = Date.now
             // If my own list is in doubt, this device cannot tell who is who.
             guard ready, let vault, let mine else { return }
             do {
@@ -1358,6 +1369,7 @@ final class Store {
                 // Only now does this device know what is there and what was read.
                 await tidyNotices()
                 guard vault === self.vault else { throw CancellationError() }
+                if !failed { PhoneCalls.shared.caughtUp(asOf: began) }
                 #endif
             } catch {
                 if vault === self.vault, (error as? KeyError)?.word == "unreadable" { vault.isUnreadable() }

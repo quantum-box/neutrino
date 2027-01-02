@@ -13,6 +13,7 @@
 | `android/` | Kotlin + Compose。鍵・会話・保存は iPhone と同じ部品を使う |
 | `e2ee/` | 会話の暗号化。`vault/` を通してアプリに入っている |
 | `stickers/` | スタンプの絵を描くスクリプト。iPhone 用と Android 用を一度に作る |
+| `licenses/` | アプリの「ライセンス」に出す一覧を作る。使う部品を変えたら `./licenses/collect.py` を動かす |
 | `docs/encryption.md` | 暗号化の設計と、手順ごとの結果 |
 
 ## 動かす
@@ -31,6 +32,7 @@ cd android && ./build-native.sh && ./gradlew :app:installDebug   # Android SDK, 
 
 Android のエミュレーターからは、この Mac のサーバーに `10.0.2.2` でつながります。別のサーバーは `-Pserver=https://...` で選べます。
 
+iPhone の通知と着信は Apple の APNs を通ります。登録と鍵の入れ方は [docs/apple-push.md](docs/apple-push.md) にあります。
 届いたメッセージの Android の通知は Google の Firebase を通ります。登録と鍵の入れ方は [docs/android-push.md](docs/android-push.md) にあります。
 登録がなくても、開発用のビルドなら `android/ring.sh` が Google の代わりをします。
 
@@ -81,7 +83,7 @@ TEAM=<チーム ID> ./run-on-iphone.sh <iPhone の UDID> https://neutrino.txclou
 
 まだできないこと:
 
-- 運営画面と `operator` の命令は、Workers では使えません。アプリと同じアドレスに出さないためです。
+- 運営画面は、会社のログインを設定したときだけ、別のアドレスで開きます（[通報に対応する](#通報に対応する)）。鍵を作る `operator` の命令は、Workers では使えません
 - Apple と Google への通知、AI の返事は、Workers からは試していません。
 
 ## コンテナで動かす
@@ -112,7 +114,9 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `MEMBER_ISSUER`、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` | TACHYON の会員ログイン。3つそろうまでオフ。[使い方](#tachyon-の会員ログイン) |
 | `FIELD_URL`、`FIELD_TENANT_ID`、`FIELD_API_KEY` | 毎日の数字（登録、使った人、続けて使っている割合など）を送る TACHYON Field の API のアドレス、会社のテナントの ID、送るだけの鍵。3つそろうまで、数えも送りもしない。[送るもの](#field-に送る数字) |
 | `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
-| `APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_TOPIC`、`APNS_HOST` | 通知の鍵と一緒に使う値 |
+| `APNS_KEY_ID` | 通知の鍵の番号。`APNS_KEY` と一緒に要る |
+| `APNS_TEAM_ID`、`APNS_TOPIC` | なければ `APPLE_TEAM_ID` と `APPLE_BUNDLE_ID` を使う |
+| `APNS_HOST` | なければ開発用の `https://api.sandbox.push.apple.com`。ストアや TestFlight で配るアプリには `https://api.push.apple.com` |
 | `FCM_KEY` | Android の通知の鍵（サービスアカウントの JSON）の中身。ファイルで渡すなら `FCM_KEY_FILE` |
 | `STUN_URLS` | 通話で、端末が自分の外向きのアドレスを知るために聞く先。何も付けないと Cloudflare の無料のもの（`stun:stun.cloudflare.com:3478`）。`off` で使わない |
 | `TURN_KEY_ID`、`TURN_KEY_TOKEN` | 直接つながらない通話を中継する、Cloudflare Realtime の TURN の鍵。有料になることがある。付けないと中継なしで試す |
@@ -136,6 +140,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 2. サーバーに `MEMBER_ISSUER`（`https://…/end-users/eud_…`）、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` を渡す。最後のものは秘密なので、コミットしない。Tachyon Cloud では先に秘密の値として入れ、残りの2つを `tachyon.yaml` に書いて `main` に入れると、次の版から使われる
 3. `/v1/methods` の `tachyon` が `true` になり、アプリに「TACHYON で続ける」が出る
 
+- メールアドレスは TACHYON から届かないので、「ログイン方法」から TACHYON のアカウントの画面を開いて確かめます。そこに出るのは、会社の flag `auth.end_users.self_service` がオンのときです。
 - サーバーが受け取るのは会員の番号だけです。TACHYON の token は、確かめたらすぐに失効させ、残しません。
 - 同じ人でも、Apple や Google で直接ログインしたときとは別のアカウントになります。「ログイン方法」から、使っているアカウントに TACHYON を足せます。
 - 会員がアプリの「アカウントの削除」を開くと、TACHYON の退会の画面に進みます。退会すると、neutrino のアカウントもすぐに閉じます。取り消せません。
@@ -160,6 +165,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 - 音声とビデオの通話は、友だちとの1対1だけ。声と映像は端末どうしを直接つなぎ、相手の端末でしか開けない。回線の都合で直接つながらないときは、中継の設定があれば中継を通す。
 - 通話に出るまで、おたがいのネットワークのアドレスは相手に伝えない。出なかった側が断ったのか気づかなかったのかも、かけた側には出さない。
 - 通知をオフにしたトークでは、通話も鳴らない。
+- アプリを閉じていても鳴る。iPhone では、ふつうの電話と同じ着信の画面が出て、ロックしたまま出られる。通話の履歴は電話アプリに残さない。
 - 友だちの追加は、QR コード（見せる・カメラ・写真）、招待リンク、ID、同じグループのメンバーから。
 - どの QR コードも https のリンクで、スマホのカメラで読める。招待は `/i/`、新しい端末は `/d`、ボットは `/b`。鍵や秘密は `#` の後ろに置き、サーバーには届かない。端末とボットは、開いた後に必ず本人が確かめてから追加する。
 - 招待の QR コードと招待リンクは同じもので、7日間有効。受け取った人は承認なしで友だちになれる。作り直すと、前のものは使えなくなる。
@@ -197,7 +203,26 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 
 ## 通報に対応する
 
-運営画面は、アプリとは別のアドレスで動きます。`OPERATORS_BIND` を付けたときだけ開きます。インターネットには公開しないでください。
+運営画面は、アプリとは別のアドレスで動きます。アプリのアドレスからは開けません。
+
+### 置いた先（Cloudflare）で開く
+
+会社の TACHYON のアカウントでログインします。`OPERATORS` のほかの4つがそろうまで、画面は開きません。`OPERATORS` が空なら、だれも入れません。
+
+| 名前 | 値 |
+| --- | --- |
+| `DESK_URL` | 運営画面のアドレス。アプリのアドレス（`PUBLIC_URL`）とは別のホスト名にする |
+| `COMPANY_ISSUER` | `https://api.n1.tachy.one` |
+| `COMPANY_CLIENT_ID`、`COMPANY_CLIENT_SECRET` | TACHYON に登録したクライアント。戻り先は `DESK_URL` に `/callback` を付けたもの、scope は `openid` |
+| `OPERATORS` | 入れる人の、名前と TACHYON の番号。`佐藤=us_…, 鈴木=us_…`。秘密の値として入れ、コミットしない |
+
+- 番号が分からないときは、先に一度ログインすると、画面に自分の番号が出ます。載っていない人は、その先に進めません。
+- `OPERATORS` から外した人は、ログインしたままでも、次に開いたときから入れません。
+- 通報が届いたときに知らせる相手は、一覧の下で、アプリの ID を入れて決めます。届くのは「通報が届きました」だけで、だれの、何の通報かは含みません。
+
+### 手元で開く
+
+`OPERATORS_BIND` を付けたときだけ、鍵で入る画面が開きます。インターネットには公開しないでください。
 
 ```bash
 cd server
@@ -206,6 +231,8 @@ SMS=log OPERATORS_BIND=127.0.0.1:8788 cargo run    # http://127.0.0.1:8788
 ```
 
 この Mac 以外から開くには HTTPS が必要です。
+
+### 対応
 
 - 見えるのは、通報した人が選んだメッセージだけです。相手が本当に書いたものかは、サーバーでは確かめられません。
 - 対応は「停止せず」「1日・7日・30日・解除するまでの利用停止」「解除」。だれが、いつ、なぜ行ったかが残り、画面からは消せません。
@@ -216,12 +243,10 @@ SMS=log OPERATORS_BIND=127.0.0.1:8788 cargo run    # http://127.0.0.1:8788
 
 試作です。暗号の専門家の確認は受けていないので、本物の会話や秘密は入れないでください。
 
-- 本物の Android と iPhone での通知の確認。Android の手順は `docs/android-push.md`
+- 本物の Android と iPhone での通知の確認。手順は `docs/android-push.md` と `docs/apple-push.md`
 - SMS で確認コードを送ること。今は開発用にログへ出すだけ
-- 本物の TACHYON を相手にした会員ログインの確認
 - 台帳に署名するサーバーの鍵を、アプリに埋め込むこと
 - タイムライン
 - グループの通話、画面の共有
-- iPhone でアプリを閉じているときの着信。開いている間だけ鳴る。通知の登録と、着信専用の通知（PushKit と CallKit）が要る
 
 暗号化の設計と分かっている限界は `docs/encryption.md`、専門家に見てほしい点は `docs/external-review.md` にあります。

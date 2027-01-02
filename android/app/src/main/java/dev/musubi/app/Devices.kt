@@ -630,7 +630,7 @@ private fun deviceKey(context: Context, uri: Uri): String? = maybe {
 
 // The account
 
-private enum class AccountPart { Devices, Logins, Delete }
+private enum class AccountPart { Devices, Logins, Delete, Licenses }
 
 @Composable fun AccountScreen() {
     val store = LocalStore.current
@@ -643,6 +643,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         AccountPart.Devices -> return DevicesPage { part = null }
         AccountPart.Logins -> return LoginsPage { part = null }
         AccountPart.Delete -> return DeleteAccountPage { part = null }
+        AccountPart.Licenses -> return LicensesPage { part = null }
         null -> {}
     }
     FormPage("アカウント", { nav.back() }) {
@@ -686,6 +687,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         Trouble(work.error)
         SignOutPart()
         Part { Act("アカウントの削除", leads = true) { part = AccountPart.Delete } }
+        Part { Act("ライセンス", leads = true) { part = AccountPart.Licenses } }
     }
     if (consenting) AiConsent { consenting = false }
     removing?.let { friend ->
@@ -726,6 +728,8 @@ private enum class AccountPart { Devices, Logins, Delete }
     var typing: (suspend () -> Unit)? by remember { mutableStateOf(null) }
     var methods: SignInMethods? by remember { mutableStateOf(null) }
     val phone = store.keys?.phone
+    val activity = LocalActivity.current
+    var email: String? by remember { mutableStateOf(store.me?.let { Secrets.email(it.id) }) }
     BackHandler { onBack() }
     LaunchedEffect(Unit) { try { methods = Api.call("GET", "/v1/methods", null) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     /** The code on this device may be used only by its owner. Otherwise the one on paper is needed. */
@@ -734,11 +738,20 @@ private enum class AccountPart { Devices, Logins, Delete }
     }
     LaunchedEffect(Unit) { try { store.loadKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     FormPage("ログイン方法", onBack) {
-        Part(footer = "新しい端末でログインするときの本人確認に使います。") { 
+        Part(footer = "新しい端末でログインするときの本人確認に使います。" +
+            if (store.keys?.tachyon == true) "\n\nTACHYON のメールアドレスは、本人確認の後に TACHYON の画面に出ます。同じ画面で退会すると、このアカウントもすぐに消えます。" else "") {
             Fact("電話番号", phone ?: "なし")
-            if (store.keys?.google == true) Fact("Google アカウント", "使えます")
-            if (store.keys?.tachyon == true) Fact("TACHYON アカウント", "使えます")
-            else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
+            if (store.keys?.google == true) {
+                Fact("Google アカウント", email ?: "使えます")
+                val client = methods?.google
+                if (email == null && client != null && activity != null) Act("どの Google アカウントか確かめる", enabled = !work.busy) {
+                    work.run { Google.prove(activity, client)?.let { store.learnEmail(it); email = it.email } }
+                }
+            }
+            if (store.keys?.tachyon == true) {
+                Fact("TACHYON アカウント", "使えます")
+                Act("TACHYON の登録メールを確かめる", enabled = !work.busy) { work.run { Member.openAccount(store.token) } }
+            } else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
             if (store.keys?.apple == true) Fact("Apple Account", "iPhone や Mac で使えます")
         }
         Trouble(work.error)
@@ -786,7 +799,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         val isMember = store.keys?.tachyon == true
         if (isMember || (store.keys?.leavesAt ?: 0L) == 0L) {
             Part(footer = (if (isMember) "TACHYON の画面を開きます。そこで退会すると、このアカウントもすぐに削除します。取り消せません。同じ画面の「すべての端末からログアウト」は、このアプリには効きません。端末は「スマホを替える・なくした」から外せます。" else "7日後に削除します。それまでは、どの端末からでも取り消せます。") +
-                "\n\n名前、ID、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。友だちが受け取ったメッセージは、友だちの端末に残ります。" + if (store.bots.isEmpty()) "" else "\n\nボットも止まり、元には戻せません。") {
+                "\n\n名前、友だち、予定、預けた会話の控え、送った写真がサーバーから消えます。ID は、なりすましを見つけるための記録に残ります。友だちが受け取ったメッセージは、友だちの端末に残ります。" + if (store.bots.isEmpty()) "" else "\n\nボットも止まり、元には戻せません。") {
                 Act("アカウントを削除", isDangerous = true, enabled = !work.busy) {
                     if (isMember) work.run { if (confirmOwner("アカウントを削除します")) Member.openAccount(store.token) } else asking = true
                 }

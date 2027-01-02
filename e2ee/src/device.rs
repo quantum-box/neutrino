@@ -258,6 +258,8 @@ CREATE TABLE IF NOT EXISTS pins(one INTEGER PRIMARY KEY CHECK (one = 1), people 
 CREATE TABLE IF NOT EXISTS heard(account TEXT, device BLOB, head TEXT NOT NULL, PRIMARY KEY(account, device));
 ";
 
+/// What goes out: its id, the bytes, whether it rings, and the number of the call that begins with it.
+type Sealed = (String, Vec<u8>, bool, Option<String>);
 /// The kinds that count as unread and make a phone ring: a message, a reply, a photo, a sticker, a call, a new poll and a new plan.
 const RINGS: [&str; 7] = ["", "reply", "photo", "sticker", "call", "poll", "plan"];
 
@@ -1862,7 +1864,7 @@ impl<S: Service> Device<S> {
         let (devices, people): (Vec<Vec<u8>>, Vec<String>) = (serde_json::from_str(&devices)?, serde_json::from_str(&people)?);
         let posted = self.server.post(&Outgoing {
             room, id: &id, account: &self.account, device: &self.key, bytes: &bytes,
-            people: Some(&people), welcome: welcome.as_deref().map(|w| (&*devices, w)), info: info.as_deref(), notify: false,
+            people: Some(&people), welcome: welcome.as_deref().map(|w| (&*devices, w)), info: info.as_deref(), notify: false, call: None,
         })?;
         self.at("change posted")?;
         match posted {
@@ -1979,7 +1981,7 @@ impl<S: Service> Device<S> {
         let stored: Option<(String, Vec<u8>, Option<Vec<u8>>)> = self.db
             .query_row("SELECT c.id, bytes, info FROM changes c JOIN rooms r ON r.id = room WHERE room = ?1 AND people IS NULL AND cursor IS NULL", [room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
         let Some((id, bytes, info)) = stored else { return Ok(false) };
-        let posted = self.server.post(&Outgoing { room, id: &id, account: &self.account, device: &self.key, bytes: &bytes, people: None, welcome: None, info: info.as_deref(), notify: false })?;
+        let posted = self.server.post(&Outgoing { room, id: &id, account: &self.account, device: &self.key, bytes: &bytes, people: None, welcome: None, info: info.as_deref(), notify: false, call: None })?;
         self.at("return posted")?;
         let refused = posted == Posted::Refused;
         let done = self.writing(|| match posted {
@@ -2197,8 +2199,8 @@ impl<S: Service> Device<S> {
             if self.resume_change(room)? {
                 continue;
             }
-            let Some((id, bytes, _)) = self.writing(|| self.seal(room, Some(id)))? else { return Err(Error::Held) };
-            let posted = self.server.post(&Outgoing { room, id: &id, account: &self.account, device: &self.key, bytes: &bytes, people: None, welcome: None, info: None, notify: false })?;
+            let Some((id, bytes, ..)) = self.writing(|| self.seal(room, Some(id)))? else { return Err(Error::Held) };
+            let posted = self.server.post(&Outgoing { room, id: &id, account: &self.account, device: &self.key, bytes: &bytes, people: None, welcome: None, info: None, notify: false, call: None })?;
             self.at("goodbye posted")?;
             match posted {
                 Posted::Refused => return Err(Error::Refused),
@@ -2351,8 +2353,8 @@ impl<S: Service> Device<S> {
                     return Err(Error::Busy);
                 }
             }
-            let Some((id, bytes, notify)) = self.writing(|| self.seal(room, None))? else { return hopeless };
-            let posted = match self.server.post(&Outgoing { room, id: &id, account: &self.account, device: &self.key, bytes: &bytes, people: None, welcome: None, info: None, notify }) {
+            let Some((id, bytes, notify, call)) = self.writing(|| self.seal(room, None))? else { return hopeless };
+            let posted = match self.server.post(&Outgoing { room, id: &id, account: &self.account, device: &self.key, bytes: &bytes, people: None, welcome: None, info: None, notify, call: call.as_deref() }) {
                 Err(e @ Error::Server(400 | 413, _)) => {
                     self.take_back(&id)?;
                     hopeless = Err(e);
@@ -2394,7 +2396,7 @@ impl<S: Service> Device<S> {
     }
 
     /// The next one that is waiting, or the one with this id.
-    fn seal(&self, room: &str, only: Option<&str>) -> Result<Option<(String, Vec<u8>, bool)>> {
+    fn seal(&self, room: &str, only: Option<&str>) -> Result<Option<Sealed>> {
         type Row = (String, String, Option<i64>, Option<Vec<u8>>);
         let next: Option<Row> = self.db
             .query_row("SELECT id, body, epoch, sealed FROM outbox WHERE room = ?1 AND held = 0 AND (?2 IS NULL OR id = ?2) ORDER BY n LIMIT 1", params![room, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -2408,18 +2410,20 @@ impl<S: Service> Device<S> {
                 }
             }
         }
-        let notify = RINGS.contains(&serde_json::from_str::<Body>(&body)?.kind.as_str());
+        let said: Body = serde_json::from_str(&body)?;
+        let notify = RINGS.contains(&said.kind.as_str());
+        let call = (said.kind == "call").then(|| serde_json::from_str::<serde_json::Value>(&said.text).ok()?["call"].as_str().map(str::to_owned)).flatten();
         let p = Provider::new(&self.db);
         let mut group = load(&p, room)?;
         let now = group.epoch().as_u64() as i64;
         if let (Some(e), Some(s)) = (epoch, sealed)
             && e == now
         {
-            return Ok(Some((id, s, notify)));
+            return Ok(Some((id, s, notify, call)));
         }
         let bytes = group.create_message(&p, &self.signer()?, body.as_bytes()).map_err(mls)?.to_bytes().map_err(mls)?;
         self.db.execute("UPDATE outbox SET epoch = ?2, sealed = ?3 WHERE id = ?1", params![id, now, bytes])?;
-        Ok(Some((id, bytes, notify)))
+        Ok(Some((id, bytes, notify, call)))
     }
 
     // ---- reading ----

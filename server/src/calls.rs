@@ -118,6 +118,11 @@ pub async fn servers(Ctx(state): Ctx<State>, Human(me): Human) -> Api<Value> {
     Ok(Json(json!({ "servers": servers })))
 }
 
+/// Chosen by the caller's device.
+pub fn is_id(call: &str) -> bool {
+    call.len() == 32 && call.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[derive(Deserialize)]
 pub struct Signal {
     /// Which call it is about, so that the device knows which key to open it with.
@@ -129,8 +134,7 @@ pub struct Signal {
 /// never gets it: the devices repeat what matters.
 pub async fn signal(Ctx(state): Ctx<State>, me: Me, Path(room): Path<String>, Json(new): Json<Signal>) -> Api<Value> {
     let Some(device) = me.1.as_deref().filter(|_| me.0.kind == "human") else { return Err(forbidden("この端末では使えません")) };
-    let is_id = new.call.len() == 32 && new.call.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !is_id || new.bytes.len() > LONGEST || BASE64_STANDARD.decode(&new.bytes).is_err() {
+    if !is_id(&new.call) || new.bytes.len() > LONGEST || BASE64_STANDARD.decode(&new.bytes).is_err() {
         return Err(bad("形式が正しくありません"));
     }
     state.calls.count(&me.0.id, "signal", SIGNALS_PER_MINUTE)?;

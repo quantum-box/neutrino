@@ -1,5 +1,5 @@
 //! Where the people who run the service answer reports. On an address of its own, which is off
-//! unless asked for and is not meant to be reachable from the internet. Pages without any script,
+//! unless asked for. On the internet only with the company's sign-in: see company.rs. Pages without any script,
 //! because what they show was written by strangers.
 //!
 //! Nothing here can read a chat. A report holds only what the person who sent it picked.
@@ -19,13 +19,14 @@ use crate::db::{self, from_row, Conn, Db};
 use crate::{
     accounts::{hash, random},
     api::{forbidden, ApiError},
+    company,
     invites::escape,
-    now_ms, State,
+    now_ms, push, State,
 };
 
 const HOUR: i64 = 3600 * 1000;
 const DAY: i64 = 24 * HOUR;
-const SESSION_LASTS: i64 = 12 * HOUR;
+pub const SESSION_LASTS: i64 = 12 * HOUR;
 const PAGE: usize = 50;
 const LONGEST_NOTE: usize = 1000;
 
@@ -33,7 +34,10 @@ pub fn app(state: State) -> Router {
     Router::new()
         .route("/", get(list))
         .route("/login", get(login_page).post(login))
+        .route("/signin", get(company::start))
+        .route("/callback", get(company::callback))
         .route("/logout", post(logout))
+        .route("/notice", post(notice))
         .route("/reports/{id}", get(show).post(act))
         .layer(map_response(guard))
         .with_state(state)
@@ -91,7 +95,7 @@ pub async fn names(state: &State) -> db::Result<Vec<String>> {
     db::query_scalar("SELECT name FROM operators ORDER BY name").fetch_all(&state.db).await
 }
 
-struct Operator {
+pub struct Operator {
     name: String,
     session: String,
 }
@@ -109,25 +113,52 @@ impl Operator {
 impl FromRequestParts<State> for Operator {
     type Rejection = Oops;
     async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self, Oops> {
-        let session = parts
-            .headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .find_map(|c| c.trim().strip_prefix("operator="))
-            .ok_or(Oops::SignedOut)?
-            .to_owned();
+        let session = read_cookie(&parts.headers, "operator").ok_or(Oops::SignedOut)?.to_owned();
         let name: Option<String> = db::query_scalar("SELECT operator FROM operator_sessions WHERE hash = ? AND expires_at > ?")
             .bind(hash(&session))
             .bind(now_ms())
             .fetch_optional(&state.db)
             .await?;
-        Ok(Self { name: name.ok_or(Oops::SignedOut)?, session })
+        let name = name.ok_or(Oops::SignedOut)?;
+        if !may_enter(state, &name).await? {
+            return Err(Oops::SignedOut);
+        }
+        Ok(Self { name, session })
     }
 }
 
-enum Oops {
+/// Still, and not only when they came in.
+async fn may_enter(state: &State, name: &str) -> db::Result<bool> {
+    if state.company.as_ref().is_some_and(|c| c.lets_in(name)) {
+        return Ok(true);
+    }
+    db::query_scalar("SELECT EXISTS (SELECT 1 FROM operators WHERE name = ?)").bind(name).fetch_one(&state.db).await
+}
+
+pub fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
+    all.filter_map(|c| c.trim().split_once('=')).find(|(n, _)| *n == name).map(|(_, value)| value)
+}
+
+/// Without TLS the browser only keeps a secure one on this very machine.
+pub fn cookie(name: &str, value: &str, site: &str, lasts: i64, secure: bool) -> String {
+    format!("{name}={value}; Path=/; HttpOnly; SameSite={site}; Max-Age={}{}", lasts / 1000, if secure { "; Secure" } else { "" })
+}
+
+/// A session for someone who proved who they are at the company.
+pub async fn begin(state: &State, name: &str) -> db::Result<String> {
+    let session = random();
+    db::query("DELETE FROM operator_sessions WHERE expires_at <= ?").bind(now_ms()).execute(&state.db).await?;
+    db::query("INSERT INTO operator_sessions (hash, operator, expires_at) VALUES (?, ?, ?)")
+        .bind(hash(&session))
+        .bind(name)
+        .bind(now_ms() + SESSION_LASTS)
+        .execute(&state.db)
+        .await?;
+    Ok(session)
+}
+
+pub enum Oops {
     SignedOut,
     Said(StatusCode, &'static str),
 }
@@ -148,15 +179,19 @@ impl IntoResponse for Oops {
     }
 }
 
-fn login_form(problem: &str) -> Html<String> {
+fn login_form(state: &State, problem: &str) -> Html<String> {
+    // Then nobody has a key: those are for a server that only its own network can reach.
+    if state.company.is_some() {
+        return page("ログイン", None, "<h1>通報の対応</h1><p><a class=\"button\" href=\"/signin\">会社のアカウントでログイン</a></p>");
+    }
     page("ログイン", None, &format!(
         "<h1>通報の対応</h1>{problem}<form method=\"post\" action=\"/login\" class=\"card\"><label for=\"key\">運営者の鍵</label>\
          <input id=\"key\" name=\"key\" type=\"password\" autocomplete=\"current-password\" required autofocus><button>ログイン</button></form>"
     ))
 }
 
-async fn login_page() -> Html<String> {
-    login_form("")
+async fn login_page(Ctx(state): Ctx<State>) -> Html<String> {
+    login_form(&state, "")
 }
 
 #[derive(Deserialize)]
@@ -166,6 +201,9 @@ struct Login {
 
 /// The key is long and random, so there is no use in guessing.
 async fn login(Ctx(state): Ctx<State>, headers: HeaderMap, Form(input): Form<Login>) -> Result<Response, Oops> {
+    if state.company.is_some() {
+        return Err(Oops::Said(StatusCode::FORBIDDEN, "会社のアカウントでログインしてください"));
+    }
     let session = random();
     db::query("DELETE FROM operator_sessions WHERE expires_at <= ?").bind(now_ms()).execute(&state.db).await?;
     // In turn, so that nobody who is being removed at this moment gets in after all.
@@ -178,13 +216,11 @@ async fn login(Ctx(state): Ctx<State>, headers: HeaderMap, Form(input): Form<Log
         .await?;
     tx.commit().await?;
     if known.rows_affected() == 0 {
-        return Ok((StatusCode::FORBIDDEN, login_form("<p class=\"warn\" role=\"alert\">鍵が違います</p>")).into_response());
+        return Ok((StatusCode::FORBIDDEN, login_form(&state, "<p class=\"warn\" role=\"alert\">鍵が違います</p>")).into_response());
     }
-    // Without TLS the browser only keeps it on this very machine.
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
     let here = ["localhost", "127.0.0.1"].contains(&host.split(':').next().unwrap_or_default());
-    let cookie = format!("operator={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}", SESSION_LASTS / 1000, if here { "" } else { "; Secure" });
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response())
+    Ok(([(header::SET_COOKIE, cookie("operator", &session, "Strict", SESSION_LASTS, !here))], Redirect::to("/")).into_response())
 }
 
 #[derive(Deserialize)]
@@ -196,6 +232,54 @@ async fn logout(Ctx(state): Ctx<State>, me: Operator, Form(input): Form<Mark>) -
     me.check(&input.mark)?;
     db::query("DELETE FROM operator_sessions WHERE hash = ?").bind(hash(&me.session)).execute(&state.db).await?;
     Ok(Redirect::to("/login").into_response())
+}
+
+// ---- hearing of a report ----
+
+/// Tells the phones of those who asked for it. Only that there is one: this goes past Apple and Google.
+pub async fn tell(state: &State) -> db::Result<()> {
+    let all: Vec<(String, String)> = db::query_as("SELECT operator, user_id FROM operator_notices").fetch_all(&state.db).await?;
+    for (operator, user) in all {
+        if may_enter(state, &operator).await? {
+            let account = current(&mut *state.db.acquire().await?, &user).await?;
+            push::warn(state, &account.id, None, "report", push::REPORT);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Notice {
+    mark: String,
+    handle: String,
+}
+
+/// Which account of the app hears of reports. None without an ID.
+async fn notice(Ctx(state): Ctx<State>, me: Operator, Form(input): Form<Notice>) -> Result<Response, Oops> {
+    me.check(&input.mark)?;
+    let handle = input.handle.trim().trim_start_matches('@').to_lowercase();
+    if handle.is_empty() {
+        db::query("DELETE FROM operator_notices WHERE operator = ?").bind(&me.name).execute(&state.db).await?;
+        return Ok(Redirect::to("/").into_response());
+    }
+    let user: Option<String> = db::query_scalar("SELECT id FROM users WHERE handle = ? AND closed_at = 0 AND kind = 'human'").bind(handle).fetch_optional(&state.db).await?;
+    let user = user.ok_or(Oops::Said(StatusCode::NOT_FOUND, "その ID の人が見つかりません"))?;
+    db::query("INSERT INTO operator_notices (operator, user_id) VALUES (?, ?) ON CONFLICT DO UPDATE SET user_id = excluded.user_id").bind(&me.name).bind(user).execute(&state.db).await?;
+    Ok(Redirect::to("/").into_response())
+}
+
+async fn notice_form(state: &State, me: &Operator) -> db::Result<String> {
+    let user: Option<String> = db::query_scalar("SELECT user_id FROM operator_notices WHERE operator = ?").bind(&me.name).fetch_optional(&state.db).await?;
+    let handle = match user {
+        Some(user) => current(&mut *state.db.acquire().await?, &user).await?.handle,
+        None => String::new(),
+    };
+    let now = if handle.is_empty() { "いまは知らせません。".into() } else { format!("通報が届くと、@{} のスマホに知らせます。", escape(&handle)) };
+    Ok(format!(
+        "<h2>通報のお知らせ</h2><form method=\"post\" action=\"/notice\" class=\"card\"><input type=\"hidden\" name=\"mark\" value=\"{}\"><p>{now}</p>\
+         <label for=\"handle\">知らせる相手の、アプリの ID（空にすると止まります）</label><input id=\"handle\" name=\"handle\" value=\"{}\" autocapitalize=\"none\" autocomplete=\"off\"><button>保存</button></form>",
+        me.mark(), escape(&handle)
+    ))
 }
 
 // ---- reports ----
@@ -257,9 +341,10 @@ async fn list(Ctx(state): Ctx<State>, me: Operator, Query(which): Query<Which>) 
         Some(last) => format!("<p><a href=\"/?done={}&amp;from={}\">次の{PAGE}件</a></p>", which.done, last.n),
         None => String::new(),
     };
+    let notice = notice_form(&state, &me).await?;
     let here = |on: bool| if on { " aria-current=\"page\"" } else { "" };
     Ok(page("通報", Some(&me), &format!(
-        "<h1>通報</h1><nav class=\"tabs\"><a href=\"/\"{}>未対応 {waiting}</a><a href=\"/?done=true\"{}>対応済み</a></nav>{body}{next}",
+        "<h1>通報</h1><nav class=\"tabs\"><a href=\"/\"{}>未対応 {waiting}</a><a href=\"/?done=true\"{}>対応済み</a></nav>{body}{next}{notice}",
         here(!which.done), here(which.done)
     )))
 }
@@ -496,7 +581,7 @@ fn day(ms: i64) -> String {
     japan.map_or("時刻不明".into(), |t| t.format("%Y/%m/%d %H:%M").to_string())
 }
 
-fn page(title: &str, me: Option<&Operator>, body: &str) -> Html<String> {
+pub fn page(title: &str, me: Option<&Operator>, body: &str) -> Html<String> {
     let bar = me.map_or(String::new(), |me| {
         format!(
             "<header><span><bdi>{}</bdi></span><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"mark\" value=\"{}\"><button class=\"plain\">ログアウト</button></form></header>",
@@ -522,6 +607,6 @@ p,strong,dd,bdi{overflow-wrap:anywhere}dl{display:grid;grid-template-columns:aut
 .said li,.log li{padding:10px 16px}.said p,.log p{white-space:pre-wrap;unicode-bidi:isolate;margin:0}.log small{display:block}\
 .tag{font-size:13px;border:1px solid var(--line);border-radius:6px;padding:0 8px}.late,.warn{color:var(--red)}.late{border-color:currentColor}.warn{font-weight:600}\
 .card{padding:16px;display:grid;gap:10px}fieldset{border:0;padding:0;margin:0}legend{padding:0;font-weight:600}.choice{display:block;padding:5px 0}\
-input[type=password],textarea{width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit}\
-button{font:inherit;font-weight:600;justify-self:start;padding:9px 22px;border:0;border-radius:8px;background:#1769e0;color:#fff;cursor:pointer}\
+input:not([type=radio]),textarea{width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit}\
+button,.button{font:inherit;font-weight:600;justify-self:start;padding:9px 22px;border:0;border-radius:8px;background:#1769e0;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}\
 .plain{background:none;color:var(--blue);padding:0;font-weight:400}:focus-visible{outline:2px solid var(--blue);outline-offset:2px}";

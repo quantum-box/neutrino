@@ -15,8 +15,6 @@ struct HomeView: View {
     /// The chat being looked at. Nothing is marked read while another app is in front.
     private var visibleRoom: String? { !active ? nil : tab == .talk ? selection : tab == .secretary ? store.desk?.id : nil }
 
-    private var isAway: Bool { phase == .background && !Calls.shared.view.busy }
-
     enum Part { case talk, plans, secretary }
 
     var body: some View {
@@ -64,8 +62,9 @@ struct HomeView: View {
         #endif
         // iOS suspends the app in the background, so reconnect on return.
         .onChange(of: active) { if active { Reminders.again() } }
-        // It does not during a call.
-        .task(id: isAway) { if !isAway { await store.stayConnected() } }
+        // It does not during a call: see Calls.
+        .onChange(of: phase == .background, initial: true) { _, isAway in Connection.want(.screen, !isAway, store) }
+        .onDisappear { Connection.want(.screen, false, store) }
         .modifier(WithCalls())
         .sheet(isPresented: .init(get: { store.codeToKeep != nil && !store.accountIsOpen }, set: { _ in })) { KeepCodeView().modifier(IntruderWarning()) }
         .sheet(isPresented: .init(get: { !store.oldDevices.isEmpty && store.codeToKeep == nil && !store.accountIsOpen }, set: { _ in })) { OldDevicesView().modifier(IntruderWarning()) }

@@ -21,13 +21,15 @@ enum Shared {
 
 /// What the server tells this device in a notification, which passes Apple sealed.
 struct Note: Decodable, Sendable {
-    enum Kind: String, Decodable, Sendable { case message, read }
+    enum Kind: String, Decodable, Sendable { case message, read, call }
     let kind: Kind
     let room: String
     /// The place in the room.
     let n: Int64
     /// How much is unread in all, for the number on the app's icon.
     let unread: Int
+    /// The number of the call, if it is about one.
+    let call: String?
 
     static func open(_ info: [AnyHashable: Any]) -> Note? {
         guard let sealed = (info["m"] as? String).flatMap({ Data(base64Encoded: $0) }), let key = try? Keychain.noteKey(),
