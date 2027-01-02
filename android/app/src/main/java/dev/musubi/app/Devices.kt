@@ -630,7 +630,7 @@ private fun deviceKey(context: Context, uri: Uri): String? = maybe {
 
 // The account
 
-private enum class AccountPart { Devices, Logins, Delete }
+private enum class AccountPart { Devices, Logins, Delete, Licenses }
 
 @Composable fun AccountScreen() {
     val store = LocalStore.current
@@ -643,6 +643,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         AccountPart.Devices -> return DevicesPage { part = null }
         AccountPart.Logins -> return LoginsPage { part = null }
         AccountPart.Delete -> return DeleteAccountPage { part = null }
+        AccountPart.Licenses -> return LicensesPage { part = null }
         null -> {}
     }
     FormPage("アカウント", { nav.back() }) {
@@ -686,6 +687,7 @@ private enum class AccountPart { Devices, Logins, Delete }
         Trouble(work.error)
         SignOutPart()
         Part { Act("アカウントの削除", leads = true) { part = AccountPart.Delete } }
+        Part { Act("ライセンス", leads = true) { part = AccountPart.Licenses } }
     }
     if (consenting) AiConsent { consenting = false }
     removing?.let { friend ->
