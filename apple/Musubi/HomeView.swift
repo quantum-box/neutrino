@@ -158,6 +158,10 @@ private struct TalkView: View {
             }
             .listStyle(.plain)
             .themed(theme, over: time)
+            #if os(iOS)
+            // A bar with a colour of its own covers a large title below it.
+            .toolbarTitleDisplayMode(time == nil && theme.bar == nil ? .automatic : .inlineLarge)
+            #endif
             .overlay { empty }
             .searchable(text: $search, prompt: "検索")
             .task(id: store.online ? nil : store.brokenAt) {
@@ -254,7 +258,7 @@ private struct TalkView: View {
         }
         let words = VStack(spacing: 12) {
             Text(title).font(theme.font(.title2, bold: true)).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-            Text(text).font(theme.font(.body)).foregroundStyle(theme.quiet)
+            Text(text).font(theme.font(.body)).lineSpacing(theme.lineSpacing).foregroundStyle(theme.quiet)
             Button("友だちを追加") { sheet = .friend }.buttonStyle(.borderedProminent).controlSize(.large).tint(theme.fill).padding(.top, 4)
         }
         .multilineTextAlignment(.center)
@@ -342,7 +346,7 @@ private struct RoomRow: View {
                     }
                 }
                 HStack(alignment: .top) {
-                    Text(preview).font(theme.font(.subheadline)).foregroundStyle(quiet).lineLimit(2)
+                    Text(preview).font(theme.font(.subheadline)).lineSpacing(theme.lineSpacing).foregroundStyle(quiet).lineLimit(2)
                     Spacer()
                     if isInvited {
                         Image(systemName: "envelope.badge.fill").foregroundStyle(isLit ? .white : theme.accent).accessibilityHidden(true)

@@ -167,6 +167,9 @@ struct Look: Equatable {
         return .custom("HiraMaruProN-W4", size: size, relativeTo: style)
     }
 
+    /// The round letters have lines without any space between them.
+    var lineSpacing: CGFloat { theme == .sunny ? 5 : 0 }
+
     /// With a corner that points to whoever speaks, in the theme with the strongest forms.
     func bubbleShape(mine: Bool) -> UnevenRoundedRectangle {
         switch theme {
@@ -255,8 +258,14 @@ enum Daytime {
 /// Gives its content the time of day, and again when that changes.
 struct WithDaytime<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
+    @State private var now = Date.now
     @ViewBuilder let content: (Daytime) -> Content
-    var body: some View { TimelineView(.everyMinute) { content(Daytime($0.date, scheme)) } }
+    // Not a TimelineView: inside of one, a split view on iPhone does not open what was chosen.
+    var body: some View {
+        content(Daytime(now, scheme)).task {
+            while (try? await Task.sleep(for: .seconds(60 - Date.now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)))) != nil { now = .now }
+        }
+    }
 }
 
 extension View {

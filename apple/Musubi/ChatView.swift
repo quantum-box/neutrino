@@ -17,6 +17,7 @@ struct ChatView: View {
     @State private var chosen: [PhotosPickerItem] = []
     @State private var opened: Message?
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var isAtEnd = true
     /// Where to go next.
     @State private var target: Target?
     @State private var unsending: Message?
@@ -99,6 +100,7 @@ struct ChatView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .defaultScrollAnchor(.bottom)
         .scrollPosition($position)
+        .onScrollGeometryChange(for: Bool.self) { $0.bounds.maxY - $0.contentInsets.bottom > $0.contentSize.height - 20 } action: { isAtEnd = $1 }
         // Rows of different heights and a long draft leave the anchor short of the end.
         .task {
             readBefore = store.room(room.id)?.reads[me] ?? 0
@@ -107,6 +109,9 @@ struct ChatView: View {
             lookForNew()
             // Both at once would end at the bottom.
             if target == nil { position.scrollTo(edge: .bottom) }
+            // While the page still slides in, now and then that is lost.
+            try? await Task.sleep(for: .milliseconds(600))
+            if !isAtEnd, target == nil, !position.isPositionedByUser, !Task.isCancelled, let last = messages.last { target = Target(id: last.id, anchor: .bottom) }
         }
         .onChange(of: store.jump) { jump() }
         .onChange(of: messages.last?.seq) { lookForNew() }
@@ -796,7 +801,7 @@ private struct Bubble: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, hasQuote ? 6 : 14).padding(.top, hasQuote ? 6 : 8).padding(.bottom, 8)
-            .font(theme.font(.body))
+            .font(theme.font(.body)).lineSpacing(theme.lineSpacing)
             .foregroundStyle(mine ? theme.bubbleText : theme.cardInk)
             .tint(mine ? theme.bubbleLink : theme.accent)
             .background(mine ? theme.bubble : theme.received, in: theme.bubbleShape(mine: mine))
