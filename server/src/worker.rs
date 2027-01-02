@@ -1,7 +1,7 @@
 //! The same server on Cloudflare. A Worker takes the requests in and hands them to the one Durable
 //! Object that holds all the data and all live connections, so everything still happens in one
-//! place and in one order. The operators' pages are not served here: they must not be on the
-//! address that the apps use.
+//! place and in one order. The operators' pages are at an address of their own, `DESK_URL`, and only
+//! with the company's sign-in.
 use std::{cell::RefCell, collections::HashMap, net::{IpAddr, Ipv6Addr}, rc::Rc, time::Duration};
 
 use tokio::sync::OnceCell;
@@ -9,7 +9,7 @@ use tower_service::Service;
 use tracing_subscriber::fmt::MakeWriter;
 use worker::{wasm_bindgen, console_log, durable_object, event, Context, DurableObject, Env, HttpRequest, Request, Response, Result};
 
-use crate::{app, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
+use crate::{app, operators, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
@@ -96,6 +96,16 @@ fn address(request: &Request) -> Result<String> {
     }
     // Set by Cloudflare itself, whatever was sent.
     Ok(headers.get("cf-connecting-ip")?.unwrap_or_default())
+}
+
+/// Whether this came in at the operators' address. The Worker in front says which one it was, in the
+/// same way as above.
+fn is_at_desk(request: &Request) -> Result<bool> {
+    let Some(desk) = setting("DESK_URL").and_then(|url| worker::Url::parse(&url).ok()) else { return Ok(false) };
+    let headers = request.headers();
+    let proved = matches!((setting("TXCLOUD_ORIGIN_TOKEN"), headers.get("x-txcloud-origin-token")?), (Some(token), Some(given)) if !token.is_empty() && token == given);
+    let host = if proved { headers.get("x-forwarded-host")? } else { request.url()?.host_str().map(str::to_owned) };
+    Ok(host.as_deref() == desk.host_str())
 }
 
 /// How many requests came from each source in this minute, to `OPEN` and in all. Many phones share
@@ -222,7 +232,9 @@ impl DurableObject for Server {
 
     async fn fetch(&self, request: Request) -> Result<Response> {
         // Before anything else, so that saying no costs next to nothing.
-        let (from, open) = (source(&address(&request)?), OPEN.contains(&request.path().as_str()));
+        let desk = is_at_desk(&request)?;
+        let path = request.path();
+        let (from, open) = (source(&address(&request)?), OPEN.contains(&path.as_str()) || (desk && path == "/signin"));
         let minute = worker::Date::now().as_millis() / 60_000;
         if self.counts.borrow_mut().is_too_many(minute, from, open, most("STRANGERS", 60), most("EVERYBODY", 1500)) {
             return error(429, "短い時間に操作が続いています。1分ほど待ってからお試しください");
@@ -235,7 +247,15 @@ impl DurableObject for Server {
             return error(503, "サーバーの設定が正しくありません");
         }
         let request: HttpRequest = request.try_into()?;
-        let Ok(response) = app(state).call(request).await;
+        // Without the company's sign-in there is no way in, and nothing to see.
+        let mut pages = if !desk {
+            app(state)
+        } else if state.company.is_some() {
+            operators::app(state)
+        } else {
+            return error(404, "このページはまだ使えません");
+        };
+        let Ok(response) = pages.call(request).await;
         response.try_into()
     }
 
