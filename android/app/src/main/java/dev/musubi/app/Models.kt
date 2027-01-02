@@ -185,7 +185,7 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 
 /** Proof of a phone number or an account elsewhere, good for one sign-in. [user]: nobody yet for a new one. [by] is this app's own note. */
 @Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null, val by: By = By.Phone,
-                                /** Of the Google account. Only this device knows it: the server is not told. */ val email: String? = null) {
+                                /** Of the Google account. Only this device keeps it, not the server. */ val email: String? = null) {
     enum class By(val title: String) { Phone("番号"), Google("Google アカウント"), Tachyon("TACHYON アカウント") }
     val isPhone: Boolean get() = by == By.Phone
     /** After "この". */

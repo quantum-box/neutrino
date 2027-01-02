@@ -130,7 +130,7 @@ object Secrets {
         get() = maybe { certain("member") }
         set(new) = put("member", new)
 
-    /** The address of the Google account that leads to this one. The server does not know it. */
+    /** The address of the Google account that leads to this one. The server does not keep it. */
     fun email(account: String): String? = maybe { certain("email:$account") }
     fun saveEmail(email: String?, account: String) { maybe { put("email:$account", email) } }
 
