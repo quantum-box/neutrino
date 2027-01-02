@@ -75,6 +75,37 @@ spec:
         - name: TACHYON_CHAT_KEY
           valueFrom:
             secret: neutrino/TACHYON_CHAT_KEY
+        # Where reports are answered: an address of its own, and the company's sign-in. Applying this file
+        # registers the client and keeps its secret. Who may come in is nobody else's business.
+        - name: DESK_URL
+          value: https://neutrino-desk.txcloud.app
+        - name: COMPANY_ISSUER
+          value: https://api.n1.tachy.one
+        - name: COMPANY_CLIENT_ID
+          type: credential
+          valueFrom:
+            oauth2ClientRef:
+              name: neutrino-desk
+              field: clientId
+              clientType: confidential
+              useTachyonUserPool: false
+              redirectUris: [https://neutrino-desk.txcloud.app/callback]
+              allowedScopes: [openid]
+              grantTypes: [authorization_code]
+        - name: COMPANY_CLIENT_SECRET
+          type: credential
+          valueFrom:
+            oauth2ClientRef:
+              name: neutrino-desk
+              field: clientSecret
+              clientType: confidential
+              useTachyonUserPool: false
+              redirectUris: [https://neutrino-desk.txcloud.app/callback]
+              allowedScopes: [openid]
+              grantTypes: [authorization_code]
+        - name: OPERATORS
+          valueFrom:
+            secret: neutrino/OPERATORS
       readinessProof:
         path: /health
         expectedBody: ok

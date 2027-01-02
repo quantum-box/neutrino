@@ -27,11 +27,19 @@ if (!existsSync(path)) symlinkSync(file, path);
 // Unlimited here, unless a test is about just that: all requests come from the same address.
 const { SMS = "", RUST_LOG = "", STRANGERS = "1000000000", EVERYBODY = "1000000000", TXCLOUD_ORIGIN_TOKEN = "" } = process.env;
 const { PUBLIC_URL = "", MEMBER_ISSUER = "", MEMBER_CLIENT_ID = "", MEMBER_CLIENT_SECRET = "" } = process.env;
+const { FIELD_URL = "", FIELD_TENANT_ID = "", TACHYON_APP_ID = "", TACHYON_HOST = "" } = process.env;
 const { DESK_URL = "", COMPANY_ISSUER = "", COMPANY_CLIENT_ID = "", COMPANY_CLIENT_SECRET = "", OPERATORS = "" } = process.env;
-const server = new Miniflare(convertV4MiniflareOptions({
+// Cloudflare signs who the Worker is. Here, this one says it.
+const identity = {
+  name: "identity",
+  modules: true,
+  script: `import { WorkerEntrypoint } from "cloudflare:workers";
+    export class Identity extends WorkerEntrypoint { getToken() { return "signed-by-cloudflare"; } }
+    export default { fetch: () => new Response(null, { status: 404 }) };`,
+  compatibilityDate: "2026-12-01",
+};
+const neutrino = {
   name: "neutrino",
-  host,
-  port: Number(port),
   rootPath: build,
   modulesRoot: build,
   // The one to start from comes first.
@@ -40,10 +48,16 @@ const server = new Miniflare(convertV4MiniflareOptions({
   compatibilityDate: "2026-12-01",
   durableObjects: { SERVER: { className: "Server", useSQLite: true } },
   r2Buckets: { FILES: "neutrino-files" },
+  serviceBindings: { IDENTITY: { name: "identity", entrypoint: "Identity" } },
+  bindings: { SMS, RUST_LOG: RUST_LOG.split(",")[0], STRANGERS, EVERYBODY, TXCLOUD_ORIGIN_TOKEN, PUBLIC_URL, MEMBER_ISSUER, MEMBER_CLIENT_ID, MEMBER_CLIENT_SECRET, DESK_URL, COMPANY_ISSUER, COMPANY_CLIENT_ID, COMPANY_CLIENT_SECRET, OPERATORS, FIELD_URL, FIELD_TENANT_ID, TACHYON_APP_ID, TACHYON_HOST },
+};
+const server = new Miniflare(convertV4MiniflareOptions({
+  host,
+  port: Number(port),
   resourcePersistencePath: kept,
-  bindings: { SMS, RUST_LOG: RUST_LOG.split(",")[0], STRANGERS, EVERYBODY, TXCLOUD_ORIGIN_TOKEN, PUBLIC_URL, MEMBER_ISSUER, MEMBER_CLIENT_ID, MEMBER_CLIENT_SECRET, DESK_URL, COMPANY_ISSUER, COMPANY_CLIENT_ID, COMPANY_CLIENT_SECRET, OPERATORS },
   cf: false,
   log: new Log(LogLevel.WARN),
+  workers: [neutrino, identity],
 }));
 await server.ready;
 // The runtime is a program of its own. When this one is killed, its end of the pipe closes, and the runtime goes too.

@@ -9,7 +9,7 @@ use tower_service::Service;
 use tracing_subscriber::fmt::MakeWriter;
 use worker::{wasm_bindgen, console_log, durable_object, event, Context, DurableObject, Env, HttpRequest, Request, Response, Result};
 
-use crate::{app, operators, db::Conn, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
+use crate::{app, operators, db::Conn, figures, google, painter, Apns, Fcm, Files, Push, Signer, Sms, State, Way};
 
 thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
@@ -27,6 +27,23 @@ pub async fn wake() {
     if let Err(error) = storage.set_alarm(Duration::from_millis(100)).await {
         tracing::error!(%error, "the alarm");
     }
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(wasm_bindgen = worker::wasm_bindgen, js_sys = worker::js_sys)]
+extern "C" {
+    /// What `oidcTokens` in tachyon.yaml puts there.
+    type Identity;
+    #[wasm_bindgen(method, catch, js_name = getToken)]
+    fn token(this: &Identity) -> std::result::Result<worker::js_sys::Promise, wasm_bindgen::JsValue>;
+}
+
+/// Who this Worker is, signed by Cloudflare for Tachyon. Good for a few minutes.
+pub async fn identity() -> std::result::Result<String, String> {
+    use wasm_bindgen::JsCast;
+    let env = ENV.with_borrow(Clone::clone).ok_or("too early")?;
+    let it = worker::js_sys::Reflect::get(env.as_ref(), &"IDENTITY".into()).ok().filter(|it| !it.is_undefined()).ok_or("there is no IDENTITY")?;
+    let signed = async { worker::wasm_bindgen_futures::JsFuture::from(it.unchecked_ref::<Identity>().token()?).await };
+    signed.await.ok().and_then(|token| token.as_string()).ok_or_else(|| "Cloudflare did not sign who we are".into())
 }
 
 struct Console(Vec<u8>);
@@ -261,7 +278,7 @@ impl DurableObject for Server {
 
     async fn alarm(&self) -> Result<Response> {
         // First the next one, so that no mistake here can end them.
-        self.object.storage().set_alarm(LOOK).await?;
+        self.object.storage().set_alarm(figures::until_last_look(crate::now_ms()).map_or(LOOK, |rest| rest.min(LOOK))).await?;
         let state = self.state().await?;
         crate::look(state).await;
         painter::tidy(state).await;

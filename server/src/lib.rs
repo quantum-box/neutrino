@@ -10,6 +10,7 @@ pub mod db;
 mod hub;
 mod history;
 mod envelopes;
+mod figures;
 mod files;
 mod gateway;
 pub mod google;
@@ -36,6 +37,7 @@ pub use assist::Secretary;
 pub use calls::Calls;
 pub use company::Company;
 pub use signer::{Signer, Who};
+pub use figures::Field;
 pub use files::Files;
 pub use member::Member;
 pub use painter::Painter;
@@ -59,6 +61,8 @@ pub struct Inner {
     pub files: Files,
     pub calls: Calls,
     pub painter: Painter,
+    /// Where the numbers of each day go, if that is set up.
+    pub field: Option<Field>,
     /// ID searches per person in the current minute, against trying many IDs.
     pub searches: Mutex<HashMap<String, (i64, u32)>>,
     /// The same for proofs from the public record of keys, and how many are made at once.
@@ -109,6 +113,7 @@ impl State {
             files: Files::Off,
             calls: Calls::new(clock::setting),
             painter: Painter::new(clock::setting),
+            field: Field::from_settings(),
             searches: Mutex::default(),
             ledger_asks: Mutex::default(),
             ledger_waiting: Mutex::default(),
@@ -145,6 +150,12 @@ impl State {
     /// And for who draws stickers.
     pub fn with_painter(mut self, painter: Painter) -> Self {
         Arc::get_mut(&mut self.0).expect("nobody else has it yet").painter = painter;
+        self
+    }
+
+    /// And for where the figures go.
+    pub fn with_field(mut self, field: Field) -> Self {
+        Arc::get_mut(&mut self.0).expect("nobody else has it yet").field = Some(field);
         self
     }
 
@@ -192,6 +203,9 @@ async fn look(state: &State) {
     if let Err(error) = files::remove_of_the_gone(state).await {
         tracing::error!(%error, "removing photos failed");
     }
+    if let Err(error) = figures::look(state, now_ms()).await {
+        tracing::error!(%error, "sending the figures to Field");
+    }
 }
 
 /// What a server does besides answering. On Cloudflare an alarm does it: see worker.rs.
@@ -226,6 +240,11 @@ pub async fn close_now(state: &State) -> db::Result<()> {
 /// For tests: all that the timer does.
 pub async fn look_now(state: &State) {
     look(state).await;
+}
+
+/// For tests: counts and sends the figures, as at that time.
+pub async fn figures_at(state: &State, now: i64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    figures::look(state, now).await
 }
 
 /// For tests: what happens at the start with accounts from before the public record of keys.
