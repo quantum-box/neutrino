@@ -280,6 +280,12 @@ final class Store {
         codeToKeep = newcomer.recovery.code
     }
 
+    /// Whether nobody has this ID yet, or nothing if the server does not say. Signing up finds out in any case.
+    func isFree(_ handle: String, for ticket: Ticket) async -> Bool? {
+        let said: [String: Bool]? = try? await API.call("POST", "/v1/signup/check", token: nil, body: ["ticket": ticket.ticket, "handle": handle])
+        return said?["free"]
+    }
+
     private func device(for account: String) throws -> Keys.Device {
         if let known = try Keychain.certainDevice(for: account) { return known }
         let new = try Keys.newDevice()

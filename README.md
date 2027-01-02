@@ -126,6 +126,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 2. サーバーに `MEMBER_ISSUER`（`https://…/end-users/eud_…`）、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` を渡す。最後のものは秘密なので、コミットしない。Tachyon Cloud では先に秘密の値として入れ、残りの2つを `tachyon.yaml` に書いて `main` に入れると、次の版から使われる
 3. `/v1/methods` の `tachyon` が `true` になり、アプリに「TACHYON で続ける」が出る
 
+- メールアドレスは TACHYON から届かないので、「ログイン方法」から TACHYON のアカウントの画面を開いて確かめます。そこに出るのは、会社の flag `auth.end_users.self_service` がオンのときです。
 - サーバーが受け取るのは会員の番号だけです。TACHYON の token は、確かめたらすぐに失効させ、残しません。
 - 同じ人でも、Apple や Google で直接ログインしたときとは別のアカウントになります。「ログイン方法」から、使っているアカウントに TACHYON を足せます。
 - 会員がアプリの「アカウントの削除」を開くと、TACHYON の退会の画面に進みます。退会すると、neutrino のアカウントもすぐに閉じます。取り消せません。

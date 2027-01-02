@@ -239,6 +239,8 @@ private struct NewAccount: View {
     @Environment(Store.self) private var store
     @State private var name = ""
     @State private var handle = ""
+    /// Whether nobody has this ID yet, once the server said so.
+    @State private var free: Bool?
     @State private var problem: String?
     @State private var busy = false
     @FocusState private var focus: Field?
@@ -261,12 +263,22 @@ private struct NewAccount: View {
                 .textInputAutocapitalization(.never).keyboardType(.asciiCapable)
                 #endif
                 .modifier(FieldStyle())
-            note(Handle.problem(handle) ?? Handle.rule, isWrong: Handle.problem(handle) != nil)
+                .task(id: handle) {
+                    free = nil
+                    guard Handle.isRight(handle), (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+                    let said = await store.isFree(handle, for: ticket)
+                    guard !Task.isCancelled else { return }
+                    free = said
+                    if let said { AccessibilityNotification.Announcement(said ? Handle.free : Handle.taken).post() }
+                }
+            note(mistake ?? (free == true ? Handle.free : Handle.rule), isWrong: mistake != nil)
         }
         Problem(text: problem)
-        Going(title: "はじめる", busy: busy, disabled: name.isBlank || isLong || !Handle.isRight(handle), account: ticket.account, handle: nil, problem: $problem, go: go)
+        Going(title: "はじめる", busy: busy, disabled: name.isBlank || isLong || !Handle.isRight(handle) || free == false, account: ticket.account, handle: nil, problem: $problem, go: go)
         Button("最初に戻る", action: back).buttonStyle(.plain).foregroundStyle(.tint).frame(maxWidth: .infinity, minHeight: 44)
     }
+
+    private var mistake: String? { Handle.problem(handle) ?? (free == false ? Handle.taken : nil) }
 
     private var isLong: Bool { name.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 30 }
 
