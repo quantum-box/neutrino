@@ -726,6 +726,8 @@ private enum class AccountPart { Devices, Logins, Delete }
     var typing: (suspend () -> Unit)? by remember { mutableStateOf(null) }
     var methods: SignInMethods? by remember { mutableStateOf(null) }
     val phone = store.keys?.phone
+    val activity = LocalActivity.current
+    var email: String? by remember { mutableStateOf(store.me?.let { Secrets.email(it.id) }) }
     BackHandler { onBack() }
     LaunchedEffect(Unit) { try { methods = Api.call("GET", "/v1/methods", null) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     /** The code on this device may be used only by its owner. Otherwise the one on paper is needed. */
@@ -734,11 +736,20 @@ private enum class AccountPart { Devices, Logins, Delete }
     }
     LaunchedEffect(Unit) { try { store.loadKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     FormPage("ログイン方法", onBack) {
-        Part(footer = "新しい端末でログインするときの本人確認に使います。") { 
+        Part(footer = "新しい端末でログインするときの本人確認に使います。" +
+            if (store.keys?.tachyon == true) "\n\nTACHYON のメールアドレスは、本人確認の後に TACHYON の画面に出ます。同じ画面で退会すると、このアカウントもすぐに消えます。" else "") {
             Fact("電話番号", phone ?: "なし")
-            if (store.keys?.google == true) Fact("Google アカウント", "使えます")
-            if (store.keys?.tachyon == true) Fact("TACHYON アカウント", "使えます")
-            else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
+            if (store.keys?.google == true) {
+                Fact("Google アカウント", email ?: "使えます")
+                val client = methods?.google
+                if (email == null && client != null && activity != null) Act("どの Google アカウントか確かめる", enabled = !work.busy) {
+                    work.run { Google.prove(activity, client)?.let { store.learnEmail(it); email = it.email } }
+                }
+            }
+            if (store.keys?.tachyon == true) {
+                Fact("TACHYON アカウント", "使えます")
+                Act("TACHYON の登録メールを確かめる", enabled = !work.busy) { work.run { Member.openAccount(store.token) } }
+            } else if (methods?.tachyon == true) Act("TACHYON アカウントを追加", enabled = !work.busy) { withCode("ログイン方法を追加します") { Member.begin(adding = true) } }
             if (store.keys?.apple == true) Fact("Apple Account", "iPhone や Mac で使えます")
         }
         Trouble(work.error)

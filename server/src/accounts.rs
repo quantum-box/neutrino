@@ -21,7 +21,7 @@ use crate::db::{self, from_row, Conn, Db};
 use uuid::Uuid;
 
 use crate::{
-    envelopes, api::{bad, check_handle, check_name, forbidden, insert_user, missing, Api, ApiError},
+    envelopes, api::{bad, check_handle, check_name, count_search, forbidden, insert_user, missing, Api, ApiError},
     hub::Event,
     now_ms, push,
     store::User,
@@ -252,11 +252,13 @@ struct Proved {
 }
 from_row!(Proved { kind, subject, account });
 
+const OLD_TICKET: ApiError = ApiError(StatusCode::GONE, "時間が経ちすぎました。もう一度確認してください");
+
 /// Uses the ticket up.
 async fn redeem(tx: &mut Conn, ticket: &str) -> Result<Proved, ApiError> {
     let proved: Option<Proved> =
         db::query_as("SELECT kind, subject, account FROM tickets WHERE hash = ? AND expires_at > ?").bind(hash(ticket)).bind(now_ms()).fetch_optional(&mut *tx).await?;
-    let proved = proved.ok_or(ApiError(StatusCode::GONE, "時間が経ちすぎました。もう一度確認してください"))?;
+    let proved = proved.ok_or(OLD_TICKET)?;
     db::query("DELETE FROM tickets WHERE hash = ?").bind(hash(ticket)).execute(tx).await?;
     Ok(proved)
 }
@@ -533,6 +535,23 @@ pub struct Signup {
     sealed: String,
     #[serde(rename = "box")]
     code: String,
+}
+
+#[derive(Deserialize)]
+pub struct Wish {
+    ticket: String,
+    handle: String,
+}
+
+/// Whether an ID can still be had, told while it is typed. Only to those who proved who they are,
+/// and it leaves their ticket as it is. Signing up decides: somebody else may be quicker.
+pub async fn check_free(Ctx(state): Ctx<State>, Json(input): Json<Wish>) -> Api<Value> {
+    check_handle(&input.handle)?;
+    let account: Option<String> =
+        db::query_scalar("SELECT account FROM tickets WHERE hash = ? AND expires_at > ?").bind(hash(&input.ticket)).bind(now_ms()).fetch_optional(&state.db).await?;
+    count_search(&state, &account.ok_or(OLD_TICKET)?)?;
+    let taken: Option<i64> = db::query_scalar("SELECT 1 FROM users WHERE handle = ?").bind(&input.handle).fetch_optional(&state.db).await?;
+    Ok(Json(json!({ "free": taken.is_none() })))
 }
 
 pub async fn signup(Ctx(state): Ctx<State>, Json(input): Json<Signup>) -> Api<Session> {

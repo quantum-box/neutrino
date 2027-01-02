@@ -253,6 +253,7 @@ class Store {
             Secrets.save(new, ticket.account)
             start(session)
         }
+        keepEmail(ticket, ticket.account)
         if (waiting) checkWaiting() else maybe { loadKeys() }
     }
 
@@ -280,6 +281,7 @@ class Store {
         val session: Session = Api.call("POST", "/v1/return", null, proof(device, ticket) + mapOf("finder" to Keys.finder(code), "approval" to approval))
         if (session.user.id != account) throw KeyError("bad_list")
         start(session)
+        keepEmail(ticket, account)
         recover(code)
     }
 
@@ -304,8 +306,24 @@ class Store {
         unkept(true, account)
         val body = proof(device, ticket) + mapOf("handle" to handle, "name" to name, "list" to newcomer.mine.list, "sealed" to newcomer.recovery.sealed, "box" to newcomer.recovery.box)
         start(same(ticket, Api.call("POST", "/v1/signup", null, body)))
+        keepEmail(ticket, account)
         this.newcomer = null
         codeToKeep = newcomer.recovery.code
+    }
+
+    /** Whether nobody has this ID yet, or nothing if the server does not say. Signing up finds out in any case. */
+    suspend fun isFree(handle: String, ticket: Ticket): Boolean? = try {
+        Api.call<Map<String, Boolean>, _>("POST", "/v1/signup/check", null, mapOf("ticket" to ticket.ticket, "handle" to handle))["free"]
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    /** To show later which of their Google accounts it is. */
+    private fun keepEmail(ticket: Ticket, account: String) { if (ticket.email != null) Secrets.saveEmail(ticket.email, account) }
+
+    /** The same for somebody who signed in before this device kept it. */
+    fun learnEmail(ticket: Ticket) {
+        val account = account ?: return
+        if (ticket.user?.id != account) throw ApiError(0, "${ticket.email ?: "この Google アカウント"} は、このアカウントのログインには登録されていません。")
+        keepEmail(ticket, account)
     }
 
     private fun device(account: String): Keys.Device = Secrets.certainDevice(account) ?: Keys.newDevice().also { Secrets.save(it, account) }
@@ -378,6 +396,7 @@ class Store {
         maybe { Secrets.saveBefore(emptyList(), account) }
         maybe { Secrets.save(null as NewStart?, account) }
         Secrets.forgetCodes(account)
+        Secrets.saveEmail(null, account)
         Secrets.last = null
         disconnect()
         leaving(false, account)

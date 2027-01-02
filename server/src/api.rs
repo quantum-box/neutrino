@@ -67,6 +67,7 @@ pub fn app(state: State) -> Router {
         .route("/v1/member/recheck", post(member::recheck))
         .route("/v1/separate", post(accounts::separate))
         .route("/v1/signup", post(accounts::signup))
+        .route("/v1/signup/check", post(accounts::check_free))
         .route("/v1/signin", post(accounts::signin))
         .route("/v1/logout", post(accounts::logout))
         .route("/v1/logins", post(accounts::add_login))
@@ -323,17 +324,21 @@ pub async fn found(state: &State, me: &User, user: User) -> Result<Found, ApiErr
 
 const SEARCHES_PER_MINUTE: u32 = 30;
 
-async fn by_handle(state: &State, me: &User, handle: &str) -> Result<User, ApiError> {
-    {
-        let minute = now_ms() / 60_000;
-        let mut searches = state.searches.lock().unwrap();
-        searches.retain(|_, (at, _)| *at == minute);
-        let (_, count) = searches.entry(me.id.clone()).or_insert((minute, 0));
-        *count += 1;
-        if *count > SEARCHES_PER_MINUTE {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "検索が多すぎます。1分ほど待ってからお試しください"));
-        }
+/// Counts one more look for an ID by this account, which may not exist yet.
+pub fn count_search(state: &State, account: &str) -> Result<(), ApiError> {
+    let minute = now_ms() / 60_000;
+    let mut searches = state.searches.lock().unwrap();
+    searches.retain(|_, (at, _)| *at == minute);
+    let (_, count) = searches.entry(account.to_owned()).or_insert((minute, 0));
+    *count += 1;
+    if *count > SEARCHES_PER_MINUTE {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "検索が多すぎます。1分ほど待ってからお試しください"));
     }
+    Ok(())
+}
+
+async fn by_handle(state: &State, me: &User, handle: &str) -> Result<User, ApiError> {
+    count_search(state, &me.id)?;
     db::query_as(
         "SELECT id, handle, name, kind, owner_id FROM users WHERE handle = ?
          AND kind = 'human'",

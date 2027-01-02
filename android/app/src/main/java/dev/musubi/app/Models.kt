@@ -184,7 +184,8 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 @Serializable data class Session(val token: String, val user: User, val active: Boolean)
 
 /** Proof of a phone number or an account elsewhere, good for one sign-in. [user]: nobody yet for a new one. [by] is this app's own note. */
-@Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null, val by: By = By.Phone) {
+@Serializable data class Ticket(val ticket: String, val account: String, val user: User? = null, val by: By = By.Phone,
+                                /** Of the Google account. Only this device knows it: the server is not told. */ val email: String? = null) {
     enum class By(val title: String) { Phone("番号"), Google("Google アカウント"), Tachyon("TACHYON アカウント") }
     val isPhone: Boolean get() = by == By.Phone
     /** After "この". */
@@ -238,6 +239,8 @@ data class Found(val source: Source, val user: User, val status: Status, val pin
 /** What the server takes as an ID, told while it is typed. */
 object Handle {
     const val RULE = "3〜20文字の英小文字、数字、_ です。"
+    const val TAKEN = "この ID は、もう使われています。別の ID にしてください。"
+    const val FREE = "この ID は使えます。"
     /** Capitals and full-width letters are what a keyboard makes of the right ones. */
     fun typed(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase(Locale.ROOT).filterNot { it.isWhitespace() }
     private fun fits(c: Char) = c in 'a'..'z' || c in '0'..'9' || c == '_'

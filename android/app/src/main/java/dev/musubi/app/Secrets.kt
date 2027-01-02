@@ -130,6 +130,10 @@ object Secrets {
         get() = maybe { certain("member") }
         set(new) = put("member", new)
 
+    /** The address of the Google account that leads to this one. The server does not know it. */
+    fun email(account: String): String? = maybe { certain("email:$account") }
+    fun saveEmail(email: String?, account: String) { maybe { put("email:$account", email) } }
+
     /** Opens what the server puts into notifications for this device. */
     fun noteKey(create: Boolean = false): ByteArray? = read("notes") ?: if (create) ByteArray(32).also { SecureRandom().nextBytes(it); write("notes", it) } else null
     fun forgetNoteKey() { maybe { write("notes", null) } }
