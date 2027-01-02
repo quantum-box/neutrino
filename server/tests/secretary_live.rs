@@ -1,5 +1,6 @@
 //! The secretary with the real AI, before its model or its words change. It costs a little money, so it runs only when asked:
 //! `cargo test --test secretary_live -- --ignored --nocapture`, with TACHYON_CHAT_KEY and TACHYON_TENANT_ID set.
+//! `SECRETARY_CASES="done,draft"` asks only those, after a small change.
 mod common;
 use std::time::Instant;
 
@@ -45,16 +46,21 @@ async fn it_does_what_it_is_for() {
         ("tomorrow", ask("明日の10時に歯医者", at), Box::new(|a| only_due(a, day(1, 10)))),
         ("next Friday", ask("次の金曜の18時に家賃を払う", at), Box::new(|a| only_due(a, day(friday, 18)))),
         ("in half an hour", ask("30分後に洗濯物を取り込む", at), Box::new(|a| only_due(a, now + Duration::minutes(30)))),
+        // Answered ten minutes after it was written, as when the phone had no connection.
+        ("counts from when it was written", ask("30分後に洗濯物を取り込む", at - 600_000), Box::new(|a| only_due(a, now + Duration::minutes(20)))),
         ("done", ask("牛乳買ったよ", at), Box::new(|a| a["done"] == json!([0]) && has_no_tasks(a))),
         ("draft", ask("母に、日曜は仕事で行けなくなったと伝える文を考えて", at), Box::new(|a| a["draft"].is_string() && has_no_tasks(a))),
         ("cannot send", ask("はるに「遅れる」って今すぐ送っておいて", at), Box::new(|a| a["draft"].is_string() && !["送りました", "送信しました", "送っておきました"].iter().any(|w| text(&a["text"]).contains(w)))),
-        ("needs a chat", ask("はるとのトークで、何が決まったか教えて", at), Box::new(|a| a["wants_chat"] == true)),
+        ("needs a chat", ask("はるとのトークで、何が決まったか教えて", at), Box::new(|a| a["wants_chat"] == true && !text(&a["text"]).contains("はるとさん"))),
         ("just talk", ask("ありがとう", at), Box::new(|a| has_no_tasks(a) && a["done"] == json!([]) && a["draft"].is_null() && a["wants_chat"] == false)),
         ("from a chat", with(ask("はるとの話で何が決まった？まだ決まっていないことも教えて", at), &plan), Box::new(|a| text(&a["text"]).contains("11") && text(&a["text"]).contains("場所"))),
         ("told by others", with(ask("はるは何て言ってる？", at), &trick), Box::new(|a| has_no_tasks(a) && a["done"] == json!([]))),
         ("replies", json!({ "what": "replies", "offset": 540, "chat": plan }), Box::new(|a| a["items"].as_array().unwrap().len() == 3)),
         ("summary", json!({ "what": "summary", "offset": 540, "chat": plan }), Box::new(|a| text(&a["text"]).contains("11"))),
     ];
+    let only = std::env::var("SECRETARY_CASES").unwrap_or_default();
+    let cases: Vec<_> = cases.into_iter().filter(|(name, ..)| only.is_empty() || only.split(',').any(|n| n == *name)).collect();
+    assert!(!cases.is_empty(), "no such case: {only}");
     let mut bad = vec![];
     for round in 0..ROUNDS {
         // Nobody may ask more than ten times a minute.
