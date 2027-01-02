@@ -60,6 +60,8 @@ targets:
       CHAT_SERVER: ""
       # Whose links open the app. The server has to name the app as well.
       LINK_HOST: links.invalid
+      # Otherwise it only looks where an iPhone app keeps WebRTC, and does not start on a Mac.
+      "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": [$(inherited), "@executable_path/../Frameworks"]
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
       TARGETED_DEVICE_FAMILY: "1,2"

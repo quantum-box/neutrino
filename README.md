@@ -13,6 +13,7 @@
 | `android/` | Kotlin + Compose。鍵・会話・保存は iPhone と同じ部品を使う |
 | `e2ee/` | 会話の暗号化。`vault/` を通してアプリに入っている |
 | `stickers/` | スタンプの絵を描くスクリプト。iPhone 用と Android 用を一度に作る |
+| `licenses/` | アプリの「ライセンス」に出す一覧を作る。使う部品を変えたら `./licenses/collect.py` を動かす |
 | `docs/encryption.md` | 暗号化の設計と、手順ごとの結果 |
 
 ## 動かす
@@ -209,7 +210,6 @@ SMS=log OPERATORS_BIND=127.0.0.1:8788 cargo run    # http://127.0.0.1:8788
 
 - 本物の Android と iPhone での通知の確認。Android の手順は `docs/android-push.md`
 - SMS で確認コードを送ること。今は開発用にログへ出すだけ
-- 本物の TACHYON を相手にした会員ログインの確認
 - 台帳に署名するサーバーの鍵を、アプリに埋め込むこと
 - タイムライン
 - グループの通話、画面の共有
