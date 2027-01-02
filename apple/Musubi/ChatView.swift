@@ -111,7 +111,11 @@ struct ChatView: View {
             if target == nil { position.scrollTo(edge: .bottom) }
             // While the page still slides in, now and then that is lost.
             try? await Task.sleep(for: .milliseconds(600))
-            if !isAtEnd, target == nil, !position.isPositionedByUser, !Task.isCancelled, let last = messages.last { target = Target(id: last.id, anchor: .bottom) }
+            guard !isAtEnd, target == nil, !position.isPositionedByUser, !Task.isCancelled, let last = messages.last else { return }
+            target = Target(id: last.id, anchor: .bottom)
+            // Only from the edge itself does it go along with what comes next.
+            try? await Task.sleep(for: .milliseconds(100))
+            if !position.isPositionedByUser, !Task.isCancelled { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: store.jump) { jump() }
         .onChange(of: messages.last?.seq) { lookForNew() }
