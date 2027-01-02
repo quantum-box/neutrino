@@ -112,7 +112,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 | `ANDROID_PACKAGE`、`ANDROID_CERTS` | Android のアプリの ID と、署名の鍵の SHA-256（複数ならコンマで区切る）。両方あると、Android でも同じようにアプリが開く。確かめ方は [docs/android-push.md](docs/android-push.md#6-リンクでアプリを開く) |
 | `GOOGLE_CLIENT_ID` | Google でのログインに使う、ウェブ用クライアントの ID。作り方は [docs/android-push.md](docs/android-push.md) |
 | `MEMBER_ISSUER`、`MEMBER_CLIENT_ID`、`MEMBER_CLIENT_SECRET` | TACHYON の会員ログイン。3つそろうまでオフ。[使い方](#tachyon-の会員ログイン) |
-| `FIELD_URL`、`FIELD_TENANT_ID`、`FIELD_API_KEY` | 毎日の数字（登録、使った人、続けて使っている割合など）を送る TACHYON Field の API のアドレス、会社のテナントの ID、送るだけの鍵。3つそろうまで、数えも送りもしない。[送るもの](#field-に送る数字) |
+| `FIELD_URL`、`FIELD_TENANT_ID`、`TACHYON_APP_ID` | 毎日の数字（登録、使った人、続けて使っている割合など）を送る TACHYON Field の API のアドレス、会社のテナントの ID、Tachyon Cloud Apps でのこのアプリの ID。3つそろうまで、数えも送りもしない。[送るもの](#field-に送る数字) |
 | `APNS_KEY` | 通知の鍵（.p8）の中身。ファイルで渡すなら `APNS_KEY_FILE` |
 | `APNS_KEY_ID` | 通知の鍵の番号。`APNS_KEY` と一緒に要る |
 | `APNS_TEAM_ID`、`APNS_TOPIC` | なければ `APPLE_TEAM_ID` と `APPLE_BUNDLE_ID` を使う |
@@ -130,6 +130,7 @@ docker run --rm -p 8080:8080 -v neutrino:/data neutrino    # http://127.0.0.1:80
 - 送るのは日ごとの件数だけです。名前、ID、メッセージ、通報の中身は送りません。
 - 数えるもの: 新しい登録、退会、登録している人、使った人（その日、7日間、30日間）、友だちがいる人、送られたメッセージ、メッセージを送った人、翌日・7日後・30日後も使った人、通報（来た数、未対応、24時間を過ぎたもの）。ボットは数えません。
 - 「使った人」は、アプリを開いた人です。鍵をなくして最初からやり直した人は、1人のままで、新しい登録には入りません。
+- 鍵は持ちません。Cloudflare が署名したこの Worker の身分証（`tachyon.yaml` の `worker.oidcTokens`、名前は `IDENTITY`、`alg` は `RS256`）を、Tachyon で数分だけ使える「数字を送るだけ」の通行証に替えて送ります。先に会社のテナントで、この Worker を `tachyon auth wif` で登録しておきます。
 - 送れなかった分は、次に数えるときに送り直します。初めてつないだときは、後からでも数えられるものを、90日前までさかのぼって送ります。
 
 ## TACHYON の会員ログイン

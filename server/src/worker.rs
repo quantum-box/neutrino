@@ -29,6 +29,23 @@ pub async fn wake() {
     }
 }
 
+#[wasm_bindgen::prelude::wasm_bindgen(wasm_bindgen = worker::wasm_bindgen, js_sys = worker::js_sys)]
+extern "C" {
+    /// What `oidcTokens` in tachyon.yaml puts there.
+    type Identity;
+    #[wasm_bindgen(method, catch, js_name = getToken)]
+    fn token(this: &Identity) -> std::result::Result<worker::js_sys::Promise, wasm_bindgen::JsValue>;
+}
+
+/// Who this Worker is, signed by Cloudflare for Tachyon. Good for a few minutes.
+pub async fn identity() -> std::result::Result<String, String> {
+    use wasm_bindgen::JsCast;
+    let env = ENV.with_borrow(Clone::clone).ok_or("too early")?;
+    let it = worker::js_sys::Reflect::get(env.as_ref(), &"IDENTITY".into()).ok().filter(|it| !it.is_undefined()).ok_or("there is no IDENTITY")?;
+    let signed = async { worker::wasm_bindgen_futures::JsFuture::from(it.unchecked_ref::<Identity>().token()?).await };
+    signed.await.ok().and_then(|token| token.as_string()).ok_or_else(|| "Cloudflare did not sign who we are".into())
+}
+
 struct Console(Vec<u8>);
 
 impl std::io::Write for Console {

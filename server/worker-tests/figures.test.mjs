@@ -17,6 +17,12 @@ test("the alarm sends the figures of today", async (t) => {
   const field = createServer(async (request, answer) => {
     let body = "";
     for await (const part of request) body += part;
+    // Tachyon is asked for a pass first. It is played by the same server.
+    if (request.url === "/v1/auth/workload-identities/token/exchange") {
+      const { subjectToken, ...rest } = JSON.parse(body);
+      assert.deepEqual([subjectToken, rest.appId, rest.operatorId], ["signed-by-cloudflare", "app_1", "tn_1"]);
+      return answer.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tokenType: "Bearer", accessToken: "only-sends" }));
+    }
     answer.writeHead(204).end();
     tell({ method: request.method, url: request.url, headers: request.headers, body: JSON.parse(body) });
   });
@@ -27,7 +33,7 @@ test("the alarm sends the figures of today", async (t) => {
   const server = spawn(join(import.meta.dirname, "chat-server.mjs"), {
     env: {
       ...process.env, BIND: `127.0.0.1:${port}`, DATABASE_PATH: join(dir, "server.db"),
-      FIELD_URL: `http://127.0.0.1:${field.address().port}`, FIELD_TENANT_ID: "tn_1", FIELD_API_KEY: "only-sends",
+      FIELD_URL: `http://127.0.0.1:${field.address().port}`, TACHYON_HOST: `http://127.0.0.1:${field.address().port}`, FIELD_TENANT_ID: "tn_1", TACHYON_APP_ID: "app_1",
     },
     stdio: ["ignore", "ignore", "inherit"],
   });

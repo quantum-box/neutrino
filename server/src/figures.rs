@@ -46,12 +46,15 @@ const PEOPLE: &str = "WITH RECURSIVE people(person, joined, id, successor, close
     WHERE kind = 'human' AND id NOT IN (SELECT successor FROM users WHERE successor IS NOT NULL)
     UNION ALL SELECT p.person, p.joined, u.id, u.successor, u.closed_at FROM people p JOIN users u ON u.id = p.successor)";
 
-/// Where the figures go.
+/// Where the figures go. There is no key to keep: Cloudflare signs who this server is, and Tachyon gives
+/// a pass for that, which lasts a few minutes and is good for sending figures only.
 pub struct Field {
     url: String,
     tenant: String,
-    /// May do nothing but send figures.
-    key: String,
+    /// This server's ID at Tachyon Cloud Apps.
+    app: String,
+    /// Where the pass comes from.
+    tachyon: String,
 }
 
 #[derive(Serialize)]
@@ -69,34 +72,77 @@ impl db::FromRow for Kept {
     }
 }
 
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
 impl Field {
     /// Nothing unless all of it is set up.
     pub fn from_settings() -> Option<Self> {
-        match ["FIELD_URL", "FIELD_TENANT_ID", "FIELD_API_KEY"].map(clock::setting) {
-            [Some(url), Some(tenant), Some(key)] => Some(Self::new(&url, tenant, key)),
+        match ["FIELD_URL", "FIELD_TENANT_ID", "TACHYON_APP_ID"].map(clock::setting) {
+            [Some(url), Some(tenant), Some(app)] => Some(Self::new(&url, tenant, app, &clock::setting("TACHYON_HOST").unwrap_or_else(|| "https://api.n1.tachy.one".into()))),
             [None, None, None] => None,
             _ => {
-                tracing::warn!("no figures are sent: that needs FIELD_URL, FIELD_TENANT_ID and FIELD_API_KEY");
+                tracing::warn!("no figures are sent: that needs FIELD_URL, FIELD_TENANT_ID and TACHYON_APP_ID");
                 None
             }
         }
     }
 
-    pub fn new(url: &str, tenant: String, key: String) -> Self {
-        Self { url: url.trim_end_matches('/').to_owned(), tenant, key }
+    pub fn new(url: &str, tenant: String, app: String, tachyon: &str) -> Self {
+        Self { url: url.trim_end_matches('/').to_owned(), tenant, app, tachyon: tachyon.trim_end_matches('/').to_owned() }
     }
 
-    async fn send(&self, figures: &[Figure]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn pass(&self) -> Result<String, Failure> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Pass {
+            access_token: String,
+        }
+        let body = serde_json::json!({
+            "appId": self.app, "operatorId": self.tenant, "environment": "production", "action": "field:RecordAppFigures",
+            "subjectToken": who_we_are().await?, "ttlSeconds": 300,
+        });
+        let answer = asker()?.post(format!("{}/v1/auth/workload-identities/token/exchange", self.tachyon)).json(&body).timeout(Duration::from_secs(10)).send().await?;
+        match answer.status() {
+            StatusCode::OK => Ok(answer.json::<Pass>().await?.access_token),
+            status => Err(format!("Tachyon answered {status} when asked for a pass").into()),
+        }
+    }
+
+    async fn send(&self, figures: &[Figure]) -> Result<(), Failure> {
         let body = serde_json::json!({ "app": { "key": "neutrino", "name": "neutrino" }, "figures": figures });
         let ask = async {
-            let request = reqwest::Client::new().put(format!("{}/v1/erp/app-figures", self.url)).bearer_auth(&self.key).header("x-operator-id", &self.tenant);
-            Ok::<_, reqwest::Error>(request.json(&body).timeout(Duration::from_secs(10)).send().await?.status())
+            let request = asker()?.put(format!("{}/v1/erp/app-figures", self.url)).bearer_auth(self.pass().await?).header("x-operator-id", &self.tenant);
+            Ok::<_, Failure>(request.json(&body).timeout(Duration::from_secs(10)).send().await?.status())
         };
         match clock::here(ask).await? {
             StatusCode::NO_CONTENT => Ok(()),
             status => Err(format!("Field answered {status}").into()),
         }
     }
+}
+
+/// Never follows to another address: what it carries is for the one it asks.
+#[cfg(not(target_arch = "wasm32"))]
+fn asker() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()
+}
+
+/// In JavaScript, a request that is sent on to another origin loses its `authorization`.
+#[cfg(target_arch = "wasm32")]
+fn asker() -> reqwest::Result<reqwest::Client> {
+    Ok(reqwest::Client::new())
+}
+
+/// Signed by Cloudflare, for Tachyon.
+#[cfg(target_arch = "wasm32")]
+async fn who_we_are() -> Result<String, Failure> {
+    Ok(crate::worker::identity().await?)
+}
+
+/// Only Cloudflare signs that. Elsewhere, which is in tests, it is a setting.
+#[cfg(not(target_arch = "wasm32"))]
+async fn who_we_are() -> Result<String, Failure> {
+    Ok(clock::setting("IDENTITY").unwrap_or_else(|| "nobody".into()))
 }
 
 fn day_of(at: i64) -> i64 {
@@ -120,7 +166,7 @@ pub fn until_last_look(now: i64) -> Option<Duration> {
 }
 
 /// Counts once an hour and right before midnight, and sends what Field does not have yet.
-pub async fn look(state: &State, now: i64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn look(state: &State, now: i64) -> Result<(), Failure> {
     let Some(field) = &state.field else { return Ok(()) };
     let mut tx = state.write().await?;
     let last: Option<i64> = db::query_scalar("SELECT at FROM figures_look").fetch_optional(&mut *tx).await?;

@@ -3,7 +3,7 @@ mod common;
 
 use std::{collections::BTreeMap, future::IntoFuture, sync::{Arc, Mutex}};
 
-use axum::{extract::State as Ctx, http::{HeaderMap, StatusCode}, routing::put, Json, Router};
+use axum::{extract::State as Ctx, http::{HeaderMap, StatusCode}, routing::{post, put}, Json, Router};
 use chat_server::{db, figures_at, Field, Files, Push, Sms, State, Way};
 use serde_json::Value;
 
@@ -38,6 +38,14 @@ async fn take(Ctx(f): Ctx<Pretended>, headers: HeaderMap, Json(body): Json<Value
     StatusCode::NO_CONTENT
 }
 
+/// Tachyon, which gives the pass.
+async fn exchange(Json(body): Json<Value>) -> Json<Value> {
+    assert_eq!(body, serde_json::json!({
+        "appId": "app_1", "operatorId": "tn_1", "environment": "production", "action": "field:RecordAppFigures", "subjectToken": "nobody", "ttlSeconds": 300,
+    }));
+    Json(serde_json::json!({ "tokenType": "Bearer", "accessToken": "only-sends" }))
+}
+
 struct Desk {
     state: State,
     field: Pretended,
@@ -49,10 +57,10 @@ impl Desk {
         let field = Pretended::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
-        tokio::spawn(axum::serve(listener, Router::new().route("/v1/erp/app-figures", put(take)).with_state(field.clone())).into_future());
+        tokio::spawn(axum::serve(listener, Router::new().route("/v1/erp/app-figures", put(take)).route("/v1/auth/workload-identities/token/exchange", post(exchange)).with_state(field.clone())).into_future());
         let dir = tempfile::tempdir().unwrap();
         let state = State::open(dir.path().join("server.db").to_str().unwrap(), None, Sms::Off, vec![], Push::new(Way::Off)).await.unwrap().with_files(Files::Off);
-        let state = if with_field { state.with_field(Field::new(&url, "tn_1".into(), "only-sends".into())) } else { state };
+        let state = if with_field { state.with_field(Field::new(&url, "tn_1".into(), "app_1".into(), &url)) } else { state };
         Self { state, field, _dir: dir }
     }
 
