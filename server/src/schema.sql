@@ -173,6 +173,8 @@ CREATE TABLE IF NOT EXISTS envelopes (
   PRIMARY KEY (room_id, n),
   UNIQUE (room_id, id)
 );
+-- To count the messages of a day.
+CREATE INDEX IF NOT EXISTS envelopes_sent ON envelopes(created_at) WHERE notify = 1;
 -- Photos, which are sealed. This only says whose they are and who may have them. What is in them lies
 -- elsewhere: see files.rs.
 CREATE TABLE IF NOT EXISTS files (
@@ -279,3 +281,7 @@ CREATE TABLE IF NOT EXISTS set_pieces (
   PRIMARY KEY (set_id, n)
 );
 CREATE INDEX IF NOT EXISTS set_waiting ON set_pieces(set_id) WHERE state = 'waiting';
+-- Counts for each day, never who was counted: see figures.rs. day: since 1970, in Japan. sent: what Field was told last.
+CREATE TABLE IF NOT EXISTS figures (day INTEGER NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL, ready_at INTEGER NOT NULL, sent INTEGER, PRIMARY KEY (day, name)) WITHOUT ROWID;
+-- When they were last counted.
+CREATE TABLE IF NOT EXISTS figures_look (one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL);

@@ -285,7 +285,7 @@ async fn notice_form(state: &State, me: &Operator) -> db::Result<String> {
 // ---- reports ----
 
 /// Lifting a suspension does not answer a report.
-const ANSWERED: &str = "EXISTS (SELECT 1 FROM report_actions a WHERE a.report_id = r.id AND a.kind IN ('dismiss', 'suspend'))";
+pub const ANSWERED: &str = "EXISTS (SELECT 1 FROM report_actions a WHERE a.report_id = r.id AND a.kind IN ('dismiss', 'suspend'))";
 
 #[derive(Deserialize)]
 struct Which {
