@@ -181,7 +181,7 @@ private enum class InfoPart { AddMembers, Report }
         else -> "@${user.handle}"
     }
     Row(modifier.heightIn(min = 64.dp).padding(vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Avatar(user.name)
+        Avatar(user.name, id = user.id)
         Column {
             Text(user.name, style = MaterialTheme.typography.titleMedium)
             if (note.isNotEmpty()) Text(note, color = LocalColors.current.quiet, style = MaterialTheme.typography.bodyMedium)
@@ -222,7 +222,7 @@ private enum class InfoPart { AddMembers, Report }
 @Composable private fun Person(user: User) {
     val store = LocalStore.current
     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
-        Avatar(user.name, size = 76.dp)
+        Avatar(user.name, size = 76.dp, id = user.id)
         Text(user.name, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         if (user.handle.isNotEmpty()) Text("@${user.handle}", color = LocalColors.current.quiet)
         if (user.id != store.me?.id && store.hasMet(user.id)) Met()
@@ -296,7 +296,7 @@ private enum class InfoPart { AddMembers, Report }
 
 @Composable private fun FriendPicker(friends: List<User>, picked: Set<String>, enabled: Boolean, onChange: (Set<String>) -> Unit) {
     for (friend in friends) CheckRow(friend.id in picked, enabled, { onChange(if (it) picked + friend.id else picked - friend.id) }) {
-        Avatar(friend.name, size = 36.dp)
+        Avatar(friend.name, size = 36.dp, id = friend.id)
         Text(friend.name)
     }
 }

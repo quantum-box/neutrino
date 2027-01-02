@@ -356,7 +356,7 @@ private struct PieceCell: View {
         .multilineTextAlignment(.center)
         .padding(10)
         .frame(maxWidth: .infinity)
-        .background(Color.received, in: .rect(cornerRadius: 16))
+        .background(.received, in: .rect(cornerRadius: 16))
         .contentShape(.rect)
     }
 }

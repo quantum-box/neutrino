@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct StickerImage: View {
+    @Environment(\.theme) private var theme
     let id: String
     @ScaledMetric(relativeTo: .body) private var side = 150.0
 
@@ -9,9 +10,9 @@ struct StickerImage: View {
             Image("Stickers/\(id)").resizable().scaledToFit().frame(width: min(side, 220), height: min(side, 220))
         } else {
             Text("新しいスタンプです。アプリを更新すると見られます。")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(theme.cardQuiet)
                 .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Color.received, in: .rect(cornerRadius: 18))
+                .background(.received, in: .rect(cornerRadius: 18))
         }
     }
 }
@@ -30,6 +31,7 @@ struct StickerBubble: View {
 }
 
 struct DrawnBubble: View {
+    @Environment(\.theme) private var theme
     @Environment(Store.self) private var store
     let message: Message, drawn: Message.Drawn, mine: Bool
     @ScaledMetric(relativeTo: .body) private var side = 150.0
@@ -43,7 +45,7 @@ struct DrawnBubble: View {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
             } else if problem {
                 Button { tries += 1 } label: { Label("もう一度読み込む", systemImage: "arrow.clockwise").font(.footnote).padding(8) }
-                    .buttonStyle(.plain).background(Color.received, in: .rect(cornerRadius: 18))
+                    .buttonStyle(.plain).foregroundStyle(theme.cardInk).background(.received, in: .rect(cornerRadius: 18))
             } else { ProgressView() }
         }
         .frame(width: min(side, 220), height: min(side, 220))

@@ -11,7 +11,7 @@ class LicensesTest {
 
     @Test fun everyPartHasItsTerms() {
         assertTrue(all.all { it.names.isNotEmpty() && it.text.length > 200 })
-        for (name in listOf("WebRTC", "openmls", "hpke-rs", "com.squareup.okhttp3")) assertTrue(name, all.any { name in it.names })
+        for (name in listOf("WebRTC", "openmls", "hpke-rs", "com.squareup.okhttp3", "M PLUS Rounded 1c")) assertTrue(name, all.any { name in it.names })
     }
 
     @Test fun aLongListOfNamesIsCut() {

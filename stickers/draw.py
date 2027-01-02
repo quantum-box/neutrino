@@ -5,7 +5,7 @@
     python3 stickers/draw.py MPLUSRounded1c-Black.ttf
 
 The words are outlines of M PLUS Rounded 1c (SIL Open Font License), from
-https://github.com/google/fonts/tree/main/ofl/mplusrounded1c . The font itself is not in the apps.
+https://github.com/google/fonts/tree/main/ofl/mplusrounded1c . The font itself is only in the Android app, for a theme: Apple's devices have a round one of their own.
 A new sticker also needs its line in Stickers.swift and Stickers.kt. An id never changes its meaning:
 it is all that a message says.
 """

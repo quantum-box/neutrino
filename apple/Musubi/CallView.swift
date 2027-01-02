@@ -25,11 +25,11 @@ struct CallBubble: View {
 
     var body: some View {
         Menu { CallButtons(room: room) } label: {
-            Label { Text(call.text(mine: mine)).foregroundStyle(mine ? theme.bubbleText : .primary) } icon: {
-                Image(systemName: symbol).foregroundStyle(call.isMissed(mine: mine) ? .red : mine ? theme.bubbleText : .primary)
+            Label { Text(call.text(mine: mine)).foregroundStyle(mine ? theme.bubbleText : theme.cardInk) } icon: {
+                Image(systemName: symbol).foregroundStyle(call.isMissed(mine: mine) ? .red : mine ? theme.bubbleText : theme.cardInk)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(mine ? theme.bubble : .received, in: .rect(cornerRadius: 18))
+            .background(mine ? theme.bubble : theme.received, in: .rect(cornerRadius: 18))
         }
         .buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel("\(call.text(mine: mine))、\(message.date.clock)")
@@ -128,6 +128,7 @@ struct CallView: View {
         #endif
     }
 
+    private func colorKey(_ room: String) -> String? { calls.store.flatMap { store in store.room(room).map { Tone.key($0, me: store.me?.id ?? "") } } }
     private func name(_ room: String) -> String { calls.store?.callName(room) ?? "" }
 
     @ViewBuilder private func screen(_ now: Calls.Shown) -> some View {
@@ -135,7 +136,7 @@ struct CallView: View {
         let mine = now.camera ? calls.link?.mine : nil
         if let theirs { CallPicture(track: theirs, fills: false).id(ObjectIdentifier(theirs)).ignoresSafeArea().accessibilityLabel("相手の映像") }
         VStack(spacing: 10) {
-            if theirs == nil { Avatar(name: name(now.room)).scaleEffect(2).padding(.vertical, 40).padding(.top, 32) }
+            if theirs == nil { Avatar(name: name(now.room), id: colorKey(now.room)).scaleEffect(2).padding(.vertical, 40).padding(.top, 32) }
             Text(name(now.room)).font(theirs == nil ? .title : .headline).lineLimit(2).accessibilityAddTraits(.isHeader)
             Text(now.state).monospacedDigit().opacity(0.85)
             if now.phase == .talking, now.theirMute { Text("相手はマイクを切っています").font(.callout).opacity(0.85) }

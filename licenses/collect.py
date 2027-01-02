@@ -94,4 +94,4 @@ calls = [(f[:-4], read(os.path.join(HERE, "webrtc", f))) for f in sorted(os.list
 of = lambda packages: [(p["name"], t) for p in packages for t in texts(p)]
 write(os.path.join(ROOT, "apple/Musubi/licenses.json"), calls + of(crates("vault", ["aarch64-apple-ios", "aarch64-apple-darwin"])))
 write(os.path.join(ROOT, "android/app/src/main/assets/licenses.json"),
-      calls + [(g, read(os.path.join(HERE, "texts/Apache-2.0.txt"))) for g in android()] + of(crates("android/native", ["aarch64-linux-android"])))
+      calls + [("M PLUS Rounded 1c", read(os.path.join(HERE, "texts/OFL-1.1-rounded.txt")))] + [(g, read(os.path.join(HERE, "texts/Apache-2.0.txt"))) for g in android()] + of(crates("android/native", ["aarch64-linux-android"])))

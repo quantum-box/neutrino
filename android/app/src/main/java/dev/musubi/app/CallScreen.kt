@@ -187,7 +187,7 @@ private fun textOf(ended: Calls.Ended): String = when (ended.how) {
         if (!rings) IconButton({ Calls.shrink() }, Modifier.align(Alignment.TopStart).padding(4.dp)) { Icon(Icons.Default.KeyboardArrowDown, "通話の画面を小さくする", tint = Color.White) }
         Column(Modifier.align(Alignment.TopCenter).padding(top = if (theirs == null) 96.dp else 8.dp).widthIn(max = 480.dp).padding(horizontal = 56.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             val name = nameOf(now.room)
-            if (theirs == null) Avatar(name, size = 112.dp)
+            if (theirs == null) Avatar(name, size = 112.dp, id = App.store?.let { store -> store.rooms.firstOrNull { it.id == now.room }?.let { Tone.key(it, store.me?.id ?: "") } })
             Text(name, Modifier.semantics { heading() }, Color.White, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = if (theirs == null) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium)
             // The time would be read out every second.

@@ -520,7 +520,7 @@ private struct StickerConsent: View {
 
 private struct FromAi: ViewModifier {
     func body(content: Content) -> some View {
-        content.padding(.horizontal, 14).padding(.vertical, 10).background(Color.received, in: .rect(cornerRadius: 18))
+        content.padding(.horizontal, 14).padding(.vertical, 10).background(.received, in: .rect(cornerRadius: 18))
     }
 }
 

@@ -1,5 +1,6 @@
 package dev.musubi.app
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,6 +35,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarColors
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -46,11 +51,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -58,53 +69,59 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-/** The colours a person can choose, the same as on Apple devices. */
-enum class Theme(val label: String, private val bubble: Pair<Long, Long>, private val accents: Pair<Long, Long>) {
-    Blue("青", 0xFF1769E0 to 0xFF1F6FE5, 0xFF1460D0 to 0xFF6FAEFF),
-    Sky("水色", 0xFFCFE5FF to 0xFF9CC8FF, 0xFF1460D0 to 0xFF8CC4FF),
-    Teal("青緑", 0xFF0B7A75 to 0xFF0B7A75, 0xFF0A6F6A to 0xFF5CCFC6),
-    Navy("紺", 0xFF26518F to 0xFF2F62AD, 0xFF26518F to 0xFF8FB4EE);
-
-    private fun pick(pair: Pair<Long, Long>, dark: Boolean) = Color(if (dark) pair.second else pair.first)
-    /** The bubble of a message I sent. */
-    fun bubble(dark: Boolean): Color = pick(bubble, dark)
-    val bubbleText: Color get() = if (this == Sky) Color.Black else Color.White
-    fun bubbleLink(dark: Boolean): Color = if (this == Sky) Color(if (dark) 0xFF0A3F91 else 0xFF0B4AA8) else Color.White
-    /** Behind white text: prominent buttons, badges, the send button. */
-    fun fill(dark: Boolean): Color = if (this == Sky) Blue.fill(dark) else bubble(dark)
-    /** Icons, links and plain buttons on the app's own backgrounds. */
-    fun accent(dark: Boolean): Color = pick(accents, dark)
-
-    companion object {
-        var chosen: Theme by mutableStateOf(entries.firstOrNull { it.name == Place.settings.getString("theme", null) } ?: Blue)
-            private set
-        fun choose(theme: Theme) { chosen = theme; Place.set("theme", theme.name) }
-    }
-}
-
-class Colors(val bubble: Color, val bubbleText: Color, val bubbleLink: Color, val fill: Color, val accent: Color,
-             /** The bubble of what others wrote. */ val received: Color, /** Less important text. */ val quiet: Color)
+/** [theme] with what a page or a chat changes about it. */
+data class Colors(val theme: Theme, val dark: Boolean, val bubble: Color, val bubbleText: Color, val bubbleLink: Color, val fill: Color, val accent: Color,
+                  /** The bubble of what others wrote. */ val received: Color, /** Less important text. */ val quiet: Color,
+                  /** The bar above a page, and what is written there. */ val bar: Color, val barInk: Color,
+                  /** Behind a whole page, where that is not one colour. */ val sky: Brush? = null, /** Words right on [sky], not in a bubble. */ val over: Color? = null)
 val LocalColors = compositionLocalOf<Colors> { error("no colours") }
 
 @Composable fun Look(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     val theme = Theme.chosen
     val (accent, fill) = theme.accent(dark) to theme.fill(dark)
-    // Plain and calm: white or black, greys, and one colour.
+    val ground = theme.ground(dark)
     val scheme = if (dark) darkColorScheme(
-        primary = accent, onPrimary = Color(0xFF001B3D), primaryContainer = fill, onPrimaryContainer = Color.White, secondary = accent, tertiary = accent,
-        secondaryContainer = Color(0xFF2C2C2E), onSecondaryContainer = Color.White,
-        background = Color.Black, surface = Color.Black, onBackground = Color.White, onSurface = Color.White, onSurfaceVariant = Color(0xFFA1A1A8),
-        surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF1C1C1E), surfaceContainer = Color(0xFF1C1C1E), surfaceContainerHigh = Color(0xFF242426), surfaceContainerHighest = Color(0xFF2C2C2E),
-        surfaceVariant = Color(0xFF2C2C2E), outline = Color(0xFF8A8A90), outlineVariant = Color(0xFF38383A), error = Color(0xFFFF6961))
+        primary = accent, onPrimary = Color(0xFF1B1B1F), primaryContainer = fill, onPrimaryContainer = Color.White, secondary = accent, tertiary = accent,
+        secondaryContainer = ground.received, onSecondaryContainer = ground.ink,
+        background = ground.page, surface = ground.page, onBackground = ground.ink, onSurface = ground.ink, onSurfaceVariant = ground.quiet,
+        surfaceContainerLowest = ground.page, surfaceContainerLow = ground.raised, surfaceContainer = ground.raised, surfaceContainerHigh = ground.raised, surfaceContainerHighest = ground.received,
+        surfaceVariant = ground.received, outline = ground.quiet, outlineVariant = ground.line, error = Color(0xFFFF6961))
     else lightColorScheme(
         primary = accent, onPrimary = Color.White, primaryContainer = fill, onPrimaryContainer = Color.White, secondary = accent, tertiary = accent,
-        secondaryContainer = Color(0xFFE9E9EB), onSecondaryContainer = Color.Black,
-        background = Color.White, surface = Color.White, onBackground = Color.Black, onSurface = Color.Black, onSurfaceVariant = Color(0xFF636366),
-        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF2F2F7), surfaceContainer = Color(0xFFF2F2F7), surfaceContainerHigh = Color(0xFFF2F2F7), surfaceContainerHighest = Color(0xFFE9E9EB),
-        surfaceVariant = Color(0xFFE9E9EB), outline = Color(0xFF767680), outlineVariant = Color(0xFFD9D9DE), error = Color(0xFFC4201A))
-    val colors = Colors(theme.bubble(dark), theme.bubbleText, theme.bubbleLink(dark), fill, accent, scheme.surfaceVariant, scheme.onSurfaceVariant)
-    MaterialTheme(scheme) { CompositionLocalProvider(LocalColors provides colors) { Surface(Modifier.fillMaxSize(), content = content) } }
+        secondaryContainer = if (theme == Theme.Sunny) Color(0xFFFFDFA3) else ground.received, onSecondaryContainer = ground.ink,
+        background = ground.page, surface = ground.page, onBackground = ground.ink, onSurface = ground.ink, onSurfaceVariant = ground.quiet,
+        surfaceContainerLowest = ground.page, surfaceContainerLow = ground.raised, surfaceContainer = ground.raised, surfaceContainerHigh = ground.raised, surfaceContainerHighest = ground.received,
+        surfaceVariant = ground.received, outline = ground.quiet, outlineVariant = ground.line, error = Color(0xFFC4201A))
+    val bar = if (theme == Theme.Sunny) Color(if (dark) 0xFF3A2916 else 0xFFFFC05C) else ground.page
+    val colors = Colors(theme, dark, theme.bubble(dark), theme.bubbleText(dark), theme.bubbleLink(dark), fill, accent, ground.received, ground.quiet, bar, ground.ink)
+    MaterialTheme(scheme, typography = if (theme == Theme.Sunny) roundedLetters else plainLetters) { CompositionLocalProvider(LocalColors provides colors) { Surface(Modifier.fillMaxSize(), content = content) } }
+}
+
+private val plainLetters = Typography()
+private val roundedLetters = FontFamily(Font(R.font.rounded_medium, FontWeight.Normal), Font(R.font.rounded_medium, FontWeight.Medium), Font(R.font.rounded_bold, FontWeight.Bold)).let { family ->
+    with(plainLetters) {
+        Typography(displayLarge.copy(fontFamily = family), displayMedium.copy(fontFamily = family), displaySmall.copy(fontFamily = family),
+            headlineLarge.copy(fontFamily = family), headlineMedium.copy(fontFamily = family), headlineSmall.copy(fontFamily = family),
+            titleLarge.copy(fontFamily = family, fontWeight = FontWeight.Bold), titleMedium.copy(fontFamily = family, fontWeight = FontWeight.Bold), titleSmall.copy(fontFamily = family, fontWeight = FontWeight.Bold),
+            bodyLarge.copy(fontFamily = family), bodyMedium.copy(fontFamily = family), bodySmall.copy(fontFamily = family),
+            labelLarge.copy(fontFamily = family), labelMedium.copy(fontFamily = family), labelSmall.copy(fontFamily = family))
+    }
+}
+
+/** The bar above a page, in the colours of the theme. The clock and the other signs of the system above it stay readable. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun barColors(): TopAppBarColors {
+    val colors = LocalColors.current
+    val window = (LocalActivity.current)?.window
+    val isLight = colors.bar.luminance() > 0.35f
+    DisposableEffect(window, isLight, colors.dark) {
+        val signs = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        signs?.isAppearanceLightStatusBars = isLight
+        onDispose { signs?.isAppearanceLightStatusBars = !colors.dark }
+    }
+    val behind = if (colors.sky == null) colors.bar else Color.Transparent
+    return TopAppBarDefaults.topAppBarColors(behind, behind, colors.barInk, colors.barInk, colors.barInk)
 }
 
 @Composable fun Waiting(text: String? = null) = Column(Modifier.fillMaxSize(), androidx.compose.foundation.layout.Arrangement.Center, Alignment.CenterHorizontally) {
@@ -112,12 +129,12 @@ val LocalColors = compositionLocalOf<Colors> { error("no colours") }
     if (text != null) Text(text, Modifier.padding(16.dp), color = LocalColors.current.quiet)
 }
 
-/** A person's first letter, or a symbol for a group. Screen readers have the name beside it. */
-@Composable fun Avatar(name: String? = null, isGroup: Boolean = false, size: Dp = 46.dp) =
-    Box(Modifier.size(size).background(Color(0xFF85858B), CircleShape).clearAndSetSemantics {}, Alignment.Center) {
+/** A person's first letter on their own colour, or a symbol for a group. [id]: whose colour. Screen readers have the name beside it. */
+@Composable fun Avatar(name: String? = null, isGroup: Boolean = false, size: Dp = 46.dp, id: String? = null) =
+    Box(Modifier.size(size).background(Tone.of(id ?: name ?: "").strong, if (LocalColors.current.theme == Theme.People) RoundedCornerShape(size * 0.3f) else CircleShape).clearAndSetSemantics {}, Alignment.Center) {
         if (isGroup) Icon(Icons.Default.Group, null, Modifier.size(size / 2), Color.White)
         // Not larger with the text size, which would not fit.
-        else Text(name?.let { it.substring(0, it.offsetByCodePoints(0, minOf(1, it.codePointCount(0, it.length)))) } ?: "", color = Color.White,
+        else Text(name?.let { it.substring(0, it.offsetByCodePoints(0, minOf(1, it.codePointCount(0, it.length)))) } ?: "", color = Color.White, fontWeight = FontWeight.Bold,
             fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.42f).toSp() },
             lineHeight = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.5f).toSp() })
     }
@@ -125,11 +142,11 @@ val LocalColors = compositionLocalOf<Colors> { error("no colours") }
 /** A full screen with a title and a way back. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, bottom: @Composable () -> Unit = {}, content: @Composable (PaddingValues) -> Unit) =
-    Scaffold(Modifier.imePadding(), topBar = {
+    Scaffold((LocalColors.current.sky?.let { Modifier.background(it) } ?: Modifier).imePadding(), containerColor = if (LocalColors.current.sky == null) MaterialTheme.colorScheme.background else Color.Transparent, topBar = {
         TopAppBar({ 
             // Smaller rather than cut off, where the text size is large.
             Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(12.sp, 22.sp))
-         }, actions = actions,
+         }, actions = actions, colors = barColors(),
             navigationIcon = { if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") } })
     }, bottomBar = bottom, content = content)
 

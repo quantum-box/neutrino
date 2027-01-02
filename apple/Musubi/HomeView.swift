@@ -98,8 +98,19 @@ private struct TalkView: View {
     }
 
     var body: some View {
+        if theme.theme == .windows { WithDaytime { page($0) } } else { page(nil) }
+    }
+
+    /// `time`: where there is a town above the list.
+    private func page(_ time: Daytime?) -> some View {
         NavigationSplitView {
             List(selection: $selection) {
+                if let time, search.isEmpty {
+                    // One house for each chat.
+                    Town(lit: rooms.isEmpty ? [false, true] : rooms.map { $0.unread > 0 }, time: time).frame(height: 96)
+                        .background(LinearGradient(colors: [time.high, time.low], startPoint: .top, endPoint: .bottom))
+                        .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear).selectionDisabled()
+                }
                 if search.isEmpty {
                     if isCutOff {
                         Label("サーバーにつながりません。通信状況を確認してください。書いたメッセージは、つながってから送ります。", systemImage: "wifi.slash")
@@ -146,6 +157,7 @@ private struct TalkView: View {
                 }
             }
             .listStyle(.plain)
+            .themed(theme, over: time)
             .overlay { empty }
             .searchable(text: $search, prompt: "検索")
             .task(id: store.online ? nil : store.brokenAt) {
@@ -165,7 +177,7 @@ private struct TalkView: View {
                 }
                 searched = search
             }
-            .navigationTitle(!store.online ? "接続中…" : store.catchingUp ? "受信中…" : "トーク")
+            .navigationTitle(!store.online ? "接続中…" : store.catchingUp ? "受信中…" : time?.hello ?? "トーク")
             .navigationSplitViewColumnWidth(min: 280, ideal: 340)
             .toolbar {
                 ToolbarItem {
@@ -181,7 +193,7 @@ private struct TalkView: View {
             }
         } detail: {
             if let selection, let room = store.room(selection) {
-                ChatView(room: room, open: { self.selection = $0 }).id(room.id)
+                ChatView(room: room, open: { self.selection = $0 }).id(room.id).modifier(InRoom(room: room))
             } else {
                 ContentUnavailableView("トークを選択", systemImage: "message")
             }
@@ -233,10 +245,40 @@ private struct TalkView: View {
         ForEach(rooms) { RoomRow(room: $0, me: me).tag($0.id) }
     }
 
+    /// What whoever has just come sees first.
+    private var beginning: some View {
+        let (title, text) = switch theme.theme {
+        case .people: ("だれと話す？", "友だちが増えるほど、\n画面に色が増えます。")
+        case .sunny: ("最初のひとりを呼ぼう", "QR コードを見せるか、\nリンクを送るだけです。")
+        default: ("あなたの窓に、\n灯りがつきました", "友だちが来ると、\nとなりの窓もともります。")
+        }
+        let words = VStack(spacing: 12) {
+            Text(title).font(theme.font(.title2, bold: true)).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            Text(text).font(theme.font(.body)).foregroundStyle(theme.quiet)
+            Button("友だちを追加") { sheet = .friend }.buttonStyle(.borderedProminent).controlSize(.large).tint(theme.fill).padding(.top, 4)
+        }
+        .multilineTextAlignment(.center)
+        // At large text sizes there is no room for the picture.
+        return ViewThatFits(in: .vertical) {
+            if theme.theme != .windows {
+                VStack(spacing: 24) {
+                    Image(theme.theme == .people ? "empty_people" : "empty_sunny").resizable().scaledToFit().frame(width: 240).accessibilityHidden(true)
+                    words
+                }
+            }
+            words
+        }
+        .padding(24)
+        // Below the town.
+        .padding(.top, theme.theme == .windows ? 96 : 0)
+    }
+
     @ViewBuilder private var empty: some View {
         if rooms.isEmpty, hits.isEmpty, store.loaded {
             if !search.isEmpty {
                 if searched == search { ContentUnavailableView.search(text: search) }
+            } else if store.requests.isEmpty, !theme.theme.isPlain {
+                beginning
             } else if store.requests.isEmpty {
                 ContentUnavailableView {
                     Label("トークはまだありません", systemImage: "message")
@@ -286,36 +328,58 @@ private struct RoomRow: View {
         let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         HStack(spacing: 12) {
             if !large {
-                if room.kind == "group" { Avatar(symbol: "person.2.fill") } else { Avatar(name: room.name(for: me)) }
+                Avatar(name: room.name(for: me), symbol: room.kind == "group" ? "person.2.fill" : nil, id: Tone.key(room, me: me), base: theme.theme.isPlain ? 46 : 50)
             }
             VStack(alignment: .leading, spacing: 2) {
                 line {
-                    Text(room.name(for: me)).font(.headline).lineLimit(large ? 2 : 1)
+                    Text(room.name(for: me)).font(theme.font(.headline)).foregroundStyle(isLit ? .white : theme.ink).lineLimit(large ? 2 : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if room.muted == true {
-                        Image(systemName: "bell.slash.fill").font(.footnote).foregroundStyle(.secondary).accessibilityLabel("通知オフ")
+                        Image(systemName: "bell.slash.fill").font(.footnote).foregroundStyle(quiet).accessibilityLabel("通知オフ")
                     }
                     if let date = room.lastMessage?.date {
-                        Text(date.short).font(.subheadline).foregroundStyle(.secondary)
+                        Text(date.short).font(.subheadline).foregroundStyle(quiet)
                     }
                 }
                 HStack(alignment: .top) {
-                    Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text(preview).font(theme.font(.subheadline)).foregroundStyle(quiet).lineLimit(2)
                     Spacer()
                     if isInvited {
-                        Image(systemName: "envelope.badge.fill").foregroundStyle(theme.fill).accessibilityHidden(true)
+                        Image(systemName: "envelope.badge.fill").foregroundStyle(isLit ? .white : theme.accent).accessibilityHidden(true)
                     } else if room.unread > 0 {
                         Text(room.unread > 99 ? "99+" : "\(room.unread)")
-                            .font(.footnote.bold()).foregroundStyle(.white)
+                            .font(.footnote.bold()).foregroundStyle(isLit ? Color(hex: 0x1F1715) : .white)
                             .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(theme.fill, in: .capsule)
+                            .background(isLit ? .white : theme.fill, in: .capsule)
                             .accessibilityLabel("未読 \(room.unread)件")
                     }
                 }
             }
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, theme.theme == .sunny ? 8 : isLit ? 10 : 4)
+        #if os(iOS)
+        .padding(.horizontal, theme.theme == .sunny ? 8 : 0)
+        .listRowSeparator(theme.theme.isPlain ? .automatic : .hidden)
+        .listRowBackground(behind)
+        #endif
+    }
+
+    /// In their colour, until it is read. On a Mac the row that is open has a colour of its own.
+    private var isLit: Bool {
+        #if os(iOS)
+        theme.theme == .people && room.unread > 0
+        #else
+        false
+        #endif
+    }
+    private var quiet: Color { isLit ? .white : theme.quiet }
+
+    @ViewBuilder private var behind: some View {
+        if isLit { Tone(of: room, me: me).strong }
+        // A card each.
+        else if theme.theme == .sunny { RoundedRectangle(cornerRadius: 24).fill(.received).padding(.horizontal, 12).padding(.vertical, 4) }
+        else { Color.clear }
     }
 
     private var isInvited: Bool { if case .invited = store.stop(in: room) { true } else { false } }
@@ -382,7 +446,7 @@ private struct PersonRow<Actions: View>: View {
         let large = typeSize.isAccessibilitySize
         let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
         line {
-            if !large { Avatar(name: user.name) }
+            if !large { Avatar(name: user.name, id: user.id) }
             VStack(alignment: .leading) {
                 Text(user.name).font(.headline)
                 Text("@\(user.handle)").font(.subheadline).foregroundStyle(.secondary)
@@ -403,13 +467,17 @@ private struct IconMenu: MenuStyle {
 struct Avatar: View {
     var name: String?
     var symbol: String?
-    @ScaledMetric(relativeTo: .headline) private var scaled = 46.0
-    private var size: Double { min(scaled, 64) }
+    /// Whose colour.
+    var id: String?
+    var base = 46.0
+    @Environment(\.theme) private var theme
+    @ScaledMetric(relativeTo: .headline) private var scale = 1.0
+    private var size: Double { base * min(scale, 1.4) }
 
     var body: some View {
         ZStack {
-            Circle().fill(Color.gray.gradient)
-            if let symbol { Image(systemName: symbol) } else { Text(String(name?.prefix(1) ?? "")).font(.title3.weight(.medium)) }
+            RoundedRectangle(cornerRadius: size * (theme.theme == .people ? 0.3 : 0.5)).fill(Tone(of: id ?? name ?? "").strong)
+            if let symbol { Image(systemName: symbol) } else { Text(String(name?.prefix(1) ?? "")).font(.system(size: size * 0.43, weight: .bold)) }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .foregroundStyle(.white)

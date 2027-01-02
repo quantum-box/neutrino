@@ -13,7 +13,7 @@ struct SecretaryView: View {
             if !store.aiAllowed {
                 ConsentView { store.aiAllowed = true }.navigationTitle("秘書")
             } else if let desk = store.desk {
-                ChatView(room: desk, open: open).id(desk.id)
+                ChatView(room: desk, open: open).id(desk.id).modifier(InRoom(room: desk))
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).navigationTitle(store.online ? "秘書" : "接続中…")
             }
@@ -75,7 +75,7 @@ struct AnswerView: View {
             }
             Text(answer.text).textSelection(.enabled)
                 .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Color.received, in: .rect(cornerRadius: 18))
+                .background(.received, in: .rect(cornerRadius: 18))
                 .accessibilityLabel("秘書、\(answer.text)")
             if isOpen {
                 Button("見せるトークを選ぶ") { picking = .show }.buttonStyle(.bordered)

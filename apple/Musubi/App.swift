@@ -9,7 +9,7 @@ struct MusubiApp: App {
     #if os(iOS)
     @UIApplicationDelegateAdaptor private var push: Push
     #endif
-    @AppStorage(Theme.key) private var theme = Theme.blue
+    @AppStorage(Theme.key) private var theme = Theme.people
 
     init() { UNUserNotificationCenter.current().delegate = Reminders.Taps.shared }
 
@@ -45,8 +45,8 @@ struct MusubiApp: App {
                 }
             }
         }
-        .environment(\.theme, theme)
-        .tint(theme.accent)
+        .environment(\.theme, Look(theme))
+        .tint(Look(theme).accent)
         .environment(\.locale, Locale(identifier: "ja_JP"))
     }
 }
