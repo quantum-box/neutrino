@@ -39,6 +39,8 @@ const CALL: &str = "voip";
 pub const RESTART: &str = "アカウントをはじめ直す申し込みがありました。心当たりがなければ、アプリを開いて止めてください。";
 pub const DEVICE: &str = "新しい端末がログインを待っています。心当たりがなければ、許可しないでください。";
 pub const DELETION: &str = "アカウントの削除が予定されました。心当たりがなければ、アプリを開いて取り消してください。";
+/// For operators.
+pub const REPORT: &str = "通報が届きました。運営画面で内容を確かめてください。";
 
 /// An Android phone has these two itself.
 const MADE: &str = "スタンプができました。押すと見られます。";

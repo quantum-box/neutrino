@@ -34,6 +34,7 @@ object Push {
     private const val CHANNEL = "messages"
     private const val WARNINGS = "account"
     private const val STICKERS = "stickers"
+    private const val REPORTS = "reports"
     private const val MESSAGE = "message:"
     private const val WARNING = "warning:"
     /** Where Google reaches this app. */
@@ -242,6 +243,13 @@ object Push {
     }
     fun forgetStickers() = notices.cancel(STICKERS, 0)
 
+    /** For those who run the service. Nobody else is ever sent this. */
+    private fun report() {
+        notices.createNotificationChannel(NotificationChannel(REPORTS, "運営へのお知らせ", NotificationManager.IMPORTANCE_HIGH))
+        notices.notify(REPORTS, 0, NotificationCompat.Builder(context, REPORTS).setSmallIcon(R.drawable.notice).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentTitle("通報が届きました").setContentText("運営画面で内容を確かめてください。").setContentIntent(open(Uri.fromParts("report", "", null), null)).build())
+    }
+
     /** The words are this app's own. Only which of them, the server says. */
     private fun warn(name: String) {
         if (!mayShow()) return
@@ -249,6 +257,7 @@ object Push {
             "restart" -> "アカウントをはじめ直す申し込みがありました。心当たりがなければ、アプリを開いて止めてください。"
             "device" -> "新しい端末がログインを待っています。心当たりがなければ、許可しないでください。"
             "deletion" -> "アカウントの削除が予定されました。心当たりがなければ、アプリを開いて取り消してください。"
+            "report" -> return report()
             else -> return
         }
         notices.createNotificationChannel(NotificationChannel(WARNINGS, "アカウントの安全", NotificationManager.IMPORTANCE_HIGH))

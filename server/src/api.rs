@@ -17,7 +17,7 @@ use crate::{
     hub::Event,
     invites, member,
     now_ms,
-    operators::may_reach_others,
+    operators::{self, may_reach_others},
     push,
     store::{self, Room, User},
     State,
@@ -530,6 +530,10 @@ async fn report(Ctx(state): Ctx<State>, Human(me): Human, Json(input): Json<Repo
         .bind(now_ms())
         .execute(&state.db)
         .await?;
+    // The report is in, whatever becomes of this.
+    if let Err(error) = operators::tell(&state).await {
+        tracing::error!(%error, "telling the operators");
+    }
     Ok(Json(json!({})))
 }
 
